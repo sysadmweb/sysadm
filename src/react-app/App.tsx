@@ -35,13 +35,15 @@ import HistoricoFuncionario from "@/react-app/pages/HistoricoFuncionario";
 import AvisoPrevio from "@/react-app/pages/AvisoPrevio";
 import Layout from "@/react-app/components/Layout";
 import RotaProtegida from "@/react-app/components/ProtectedRoute";
+import { PermissionsProvider } from "@/react-app/hooks/usePermissions";
 
 
 export default function App() {
     return (
         <AuthProvider>
-            <Router>
-                <Routes>
+            <PermissionsProvider>
+                <Router>
+                    <Routes>
                     <Route path="/login" element={<LoginPage />} />
                     <Route
                         path="/"
@@ -86,8 +88,9 @@ export default function App() {
                         <Route path="settings" element={<Configuracoes />} />
                     </Route>
 
-                </Routes>
-            </Router>
+                    </Routes>
+                </Router>
+            </PermissionsProvider>
         </AuthProvider>
     );
 }

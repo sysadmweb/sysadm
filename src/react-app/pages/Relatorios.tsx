@@ -2,6 +2,8 @@ import { useState, useEffect, useRef } from "react";
 import { supabase } from "@/react-app/supabase";
 import { Employee, Unit, Accommodation, Function } from "@/shared/types";
 import { useAuth } from "@/react-app/contexts/AuthContext";
+import { usePermissions } from "@/react-app/hooks/usePermissions";
+import AlertModal from "@/react-app/components/AlertModal";
 import { FileDown, Loader2, Utensils, Clock, Users, X, Coffee, Sun, Moon, UserCircle, Image } from "lucide-react";
 import jsPDF from "jspdf";
 import autoTable from "jspdf-autotable";
@@ -28,6 +30,7 @@ type Adicional = {
 
 export default function Relatorios() {
     const { user: currentUser } = useAuth();
+    const { get } = usePermissions();
     const [loadingReport, setLoadingReport] = useState<string | null>(null);
     const [selectedReport, setSelectedReport] = useState<string | null>(null);
     const [toast, setToast] = useState<{ text: string; kind: "success" | "error" } | null>(null);
@@ -39,6 +42,7 @@ export default function Relatorios() {
 
     // State for report date
     const [reportDate, setReportDate] = useState<string>("");
+    const [dateValidationError, setDateValidationError] = useState(false);
     // Include all statuses for meal reports
     const [includeAllStatuses, setIncludeAllStatuses] = useState<boolean>(false);
     // Include additional items for snack report
@@ -178,11 +182,11 @@ export default function Relatorios() {
 
     // --- Data Fetchers ---
 
-    const fetchJornadaData = async () => {
+    const fetchJornadaData = async (workDate: string) => {
         const { isSuper, unitIds } = await fetchUserUnits();
         const [empRes, logsRes, unitsRes] = await Promise.all([
             supabase.from("funcionarios").select("id, full_name, unit_id").eq("is_active", true).order("full_name"),
-            supabase.from("registros_trabalho").select("*").order("work_date", { ascending: false }),
+            supabase.from("registros_trabalho").select("*").eq("work_date", workDate).order("work_date", { ascending: false }),
             supabase.from("unidades").select("id, name").eq("is_active", true)
         ]);
 
@@ -599,19 +603,22 @@ export default function Relatorios() {
             query = query.eq("arrival_date", arrivalDate);
         }
 
-        const [empRes, funcsRes, statusRes] = await Promise.all([
+        const [empRes, funcsRes, statusRes, unitsRes] = await Promise.all([
             query.order("arrival_date", { ascending: false }),
             supabase.from("funcoes").select("*").eq("is_active", true),
-            supabase.from("status").select("id, name")
+            supabase.from("status").select("id, name"),
+            supabase.from("unidades").select("id, name")
         ]);
 
         if (empRes.error) throw empRes.error;
         if (funcsRes.error) throw funcsRes.error;
         if (statusRes.error) throw statusRes.error;
+        if (unitsRes.error) throw unitsRes.error;
 
         let employees = empRes.data as Employee[] || [];
         const functions = funcsRes.data as Function[] || [];
         const statuses = statusRes.data as any[] || [];
+        const units = unitsRes.data as Unit[] || [];
         const statusMap = new Map(statuses.map((s: any) => [s.id, s.name]));
 
         if (!isSuper && unitIds.length > 0) {
@@ -620,91 +627,14 @@ export default function Relatorios() {
             employees = [];
         }
 
-        return { employees, functions, statusMap };
-    };
+        const unitNames = Array.from(new Set(
+            employees
+                .map(employee => units.find(unit => unit.id === employee.unit_id)?.name)
+                .filter((name): name is string => Boolean(name))
+        ));
+        const unitLabel = unitNames.length > 0 ? unitNames.join(", ") : "Nenhuma unidade";
 
-    const fetchDeactivatedIntegrationData = async () => {
-        const { isSuper, unitIds } = await fetchUserUnits();
-
-        // 1. Fetch deactivated employees
-        let deactivatedQuery = supabase.from("funcionarios")
-            .select("id, full_name, arrival_date, departure_date, integration_date, function_id, status_id, unit_id, tamanho_marmita")
-            .eq("is_active", false);
-
-        if (!isSuper && unitIds.length > 0) {
-            deactivatedQuery = deactivatedQuery.in("unit_id", unitIds);
-        } else if (!isSuper && unitIds.length === 0) {
-            deactivatedQuery = deactivatedQuery.is("id", null); // Return empty
-        }
-
-        // 2. Fetch transferred employees (history)
-        let transferQuery = supabase.from("funcionario_transferencia")
-            .select(`
-                id,
-                data_saida,
-                funcionario_id,
-                funcionario:funcionarios (id, full_name, function_id, tamanho_marmita),
-                unidade_atual:unidades!unidade_atual_id (name),
-                unidade_destino:unidades!unidade_destino_id (name)
-            `)
-            .order("data_saida", { ascending: false });
-
-        if (!isSuper && unitIds.length > 0) {
-            transferQuery = transferQuery.in("unidade_atual_id", unitIds);
-        } else if (!isSuper && unitIds.length === 0) {
-            transferQuery = transferQuery.is("id", null); // Return empty
-        }
-
-        const [deactivatedRes, transferRes, funcsRes, statusRes, unitsRes] = await Promise.all([
-            deactivatedQuery,
-            transferQuery,
-            supabase.from("funcoes").select("id, name").eq("is_active", true),
-            supabase.from("status").select("id, name").eq("is_active", true),
-            supabase.from("unidades").select("id, name").eq("is_active", true)
-        ]);
-
-        if (deactivatedRes.error) throw deactivatedRes.error;
-        if (transferRes.error) throw transferRes.error;
-        if (funcsRes.error) throw funcsRes.error;
-        if (statusRes.error) throw statusRes.error;
-        if (unitsRes.error) throw unitsRes.error;
-
-        const functions = funcsRes.data as Function[] || [];
-        const statuses = statusRes.data as any[] || [];
-        const statusMap = new Map(statuses.map(s => [s.id, s.name]));
-        const units = unitsRes.data as Unit[] || [];
-
-        // Combine data
-        // For deactivated, we list them as "DESATIVADO"
-        const deactivatedEmps = (deactivatedRes.data || []).map((emp: any) => ({
-            ...emp,
-            report_status: "DESATIVADO",
-            event_date: emp.departure_date || emp.updated_at
-        }));
-
-        // For transferred, we list them as "TRANSFERIDO" with destination info
-        const transferredEmps = (transferRes.data || []).map((t: any) => ({
-            id: t.funcionario?.id,
-            full_name: t.funcionario?.full_name,
-            function_id: t.funcionario?.function_id,
-            tamanho_marmita: t.funcionario?.tamanho_marmita,
-            unit_id: t.unidade_atual_id,
-            report_status: `TRANSFERIDO PARA ${t.unidade_destino?.name || "OUTRA UNIDADE"}`,
-            event_date: t.data_saida,
-            is_transfer: true
-        }));
-
-        // Use a Map to keep the most recent event for each employee if needed, 
-        // or just list all events. The user example suggests showing whom was transferred.
-        // Let's just combine them and sort by date.
-        const combined = [...deactivatedEmps, ...transferredEmps].sort((a, b) => {
-            if (!a.event_date && !b.event_date) return 0;
-            if (!a.event_date) return 1;
-            if (!b.event_date) return -1;
-            return new Date(b.event_date).getTime() - new Date(a.event_date).getTime();
-        });
-
-        return { employees: combined, functions, statusMap, units };
+        return { employees, functions, statusMap, unitLabel };
     };
 
     const fetchRelatorioPorFuncaoData = async (functionIds: number[] = []) => {
@@ -812,7 +742,7 @@ export default function Relatorios() {
             doc.text(`Obra: ${unit?.name || '-'}`, startX, currentY);
             currentY += lineHeight;
             const dateLabel = reportDate ? new Date(reportDate + 'T00:00:00').toLocaleDateString('pt-BR') : new Date().toLocaleDateString('pt-BR');
-            doc.text(`Data de Emissão: ${dateLabel}`, startX, currentY);
+            doc.text(`Data da Jornada: ${dateLabel}`, startX, currentY);
 
             autoTable(doc, {
                 startY: 55,
@@ -1278,7 +1208,7 @@ export default function Relatorios() {
 
 
     const generateIntegrationPDF = async (data: any) => {
-        const { employees, functions, statusMap } = data;
+        const { employees, functions, statusMap, unitLabel } = data;
         if (employees.length === 0) {
             showToast("Nenhum colaborador trabalhando disponível.", "error");
             return;
@@ -1309,8 +1239,9 @@ export default function Relatorios() {
 
         doc.text(`Total de Colaboradores: ${employees.length}`, startX, currentY);
         currentY += lineHeight;
-        doc.text(`Obra: -`, startX, currentY);
-        currentY += lineHeight;
+        const unitLabelLines = doc.splitTextToSize(`Unidade(s): ${unitLabel}`, 145);
+        doc.text(unitLabelLines, startX, currentY);
+        currentY += lineHeight * unitLabelLines.length;
         doc.text(`Data de Emissão: ${date}`, startX, currentY);
 
         const tableData = sortedEmployees.map((emp: Employee) => [
@@ -1318,13 +1249,12 @@ export default function Relatorios() {
             emp.integration_date ? new Date(emp.integration_date).toLocaleDateString("pt-BR", { timeZone: "UTC" }) : "-",
             emp.full_name,
             functions.find((f: Function) => f.id === emp.function_id)?.name || "-",
-            (emp.tamanho_marmita || "-"),
             (emp.status_id && statusMap.get(emp.status_id) || "-"),
         ]);
 
         autoTable(doc, {
-            startY: 55,
-            head: [["CHEGADA À OBRA", "DATA INTEGRAÇÃO", "COLABORADOR", "FUNÇÃO", "TAM.", "STATUS"]],
+            startY: Math.max(55, currentY + lineHeight),
+            head: [["CHEGADA À OBRA", "DATA INTEGRAÇÃO", "COLABORADOR", "FUNÇÃO", "STATUS"]],
             body: tableData,
             styles: {
                 fontSize: 7,
@@ -1348,8 +1278,7 @@ export default function Relatorios() {
                 1: { cellWidth: 28, halign: 'center' },
                 2: { cellWidth: 'auto', halign: 'left' },
                 3: { cellWidth: 30, halign: 'center' },
-                4: { cellWidth: 15, halign: 'center' },
-                5: { cellWidth: 30, halign: 'center' }
+                4: { cellWidth: 42, halign: 'center', overflow: 'linebreak' }
             }
         });
 
@@ -1360,88 +1289,6 @@ export default function Relatorios() {
         link.download = 'relatorio_integracao.pdf';
         link.click();
         URL.revokeObjectURL(url);
-    };
-
-    const generateDeactivatedIntegrationPDF = async (data: any) => {
-        const { employees, functions } = data;
-        if (employees.length === 0) {
-            showToast("Nenhum colaborador desativado ou transferido encontrado.", "error");
-            return;
-        }
-
-        const doc = new jsPDF();
-        const date = new Date().toLocaleDateString("pt-BR");
-        const logoDataUrl = await getSystemLogo();
-
-        if (logoDataUrl) doc.addImage(logoDataUrl, "PNG", 14, 10, 30, 30);
-        doc.setFontSize(18);
-        doc.text("RELATÓRIO DE INTEGRAÇÃO - DESATIVADOS", 50, 20);
-        doc.setFontSize(11);
-        const startX = 50;
-        let currentY = 30;
-        const lineHeight = 6;
-
-        doc.text(`Total: ${employees.length}`, startX, currentY);
-        currentY += lineHeight;
-        doc.text(`Data de Emissão: ${date}`, startX, currentY);
-
-        const tableData = employees.map((emp: any) => [
-            emp.event_date ? new Date(emp.event_date).toLocaleDateString("pt-BR") : "-",
-            emp.full_name || "-",
-            functions.find((f: Function) => f.id === emp.function_id)?.name || "-",
-            (emp.tamanho_marmita || "-"),
-            emp.report_status || "-",
-        ]);
-
-        autoTable(doc, {
-            startY: 45,
-            head: [["DATA EVENTO", "COLABORADOR", "FUNÇÃO", "TAM.", "SITUAÇÃO"]],
-            body: tableData,
-            styles: {
-                fontSize: 8,
-                halign: 'center',
-                valign: 'middle',
-                lineColor: [0, 0, 0],
-                lineWidth: 0.3,
-                cellPadding: 2
-            },
-            headStyles: {
-                fillColor: [192, 57, 43], // Reddish color for deactivated
-                textColor: 255,
-                fontStyle: 'bold',
-                halign: 'center'
-            },
-            columnStyles: {
-                0: { cellWidth: 30 },
-                1: { halign: 'left' },
-                2: { cellWidth: 35 },
-                3: { cellWidth: 15 },
-                4: { cellWidth: 50, halign: 'left' }
-            }
-        });
-
-        const pdfBlob = doc.output('blob');
-        const url = URL.createObjectURL(pdfBlob);
-        const link = document.createElement('a');
-        link.href = url;
-        link.download = 'relatorio_integracao_desativados.pdf';
-        link.click();
-        URL.revokeObjectURL(url);
-    };
-
-    const handleDownloadDeactivatedIntegrationPDF = async () => {
-        setLoadingReport("integration-deactivated");
-        try {
-            const data = await fetchDeactivatedIntegrationData();
-            await generateDeactivatedIntegrationPDF(data);
-            showToast("Download iniciado!", "success");
-        } catch (error) {
-            console.error(error);
-            showToast("Erro ao gerar PDF.", "error");
-        } finally {
-            setLoadingReport(null);
-            setSelectedReport(null);
-        }
     };
 
     const generateEquipeTrabalhoPDF = async (data: any, shiftName: string) => {
@@ -1611,42 +1458,30 @@ export default function Relatorios() {
 
     const handleDownloadPDF = async () => {
         if (!selectedReport) return;
+        if (
+            ["jornada", "employees", "marmitas", "cafe-da-manha", "lanche", "dds", "relatorio-funcao"].includes(selectedReport)
+            && !reportDate
+        ) {
+            setDateValidationError(true);
+            return;
+        }
+        setDateValidationError(false);
         setLoadingReport(selectedReport);
         try {
             let data;
             if (selectedReport === "jornada") {
-                if (!reportDate) {
-                    showToast("Por favor, selecione uma data.", "error");
-                    return;
-                }
-                data = await fetchJornadaData();
+                data = await fetchJornadaData(reportDate);
                 await generateJornadaPDF(data);
             } else if (selectedReport === "employees") {
-                if (!reportDate) {
-                    showToast("Por favor, selecione uma data.", "error");
-                    return;
-                }
                 data = await fetchEmployeesData();
                 await generateEmployeesPDF(data, reportDate);
             } else if (selectedReport === "marmitas") {
-                if (!reportDate) {
-                    showToast("Por favor, selecione uma data.", "error");
-                    return;
-                }
                 data = await fetchMarmitasData(includeAllStatuses);
                 await generateMarmitasPDF(data);
             } else if (selectedReport === "cafe-da-manha") {
-                if (!reportDate) {
-                    showToast("Por favor, selecione uma data.", "error");
-                    return;
-                }
                 data = await fetchCafeDaManhaData(includeAllStatuses);
                 await generateCafeDaManhaPDF(data);
             } else if (selectedReport === "lanche") {
-                if (!reportDate) {
-                    showToast("Por favor, selecione uma data.", "error");
-                    return;
-                }
                 data = await fetchLancheData(includeAllStatuses);
                 const adicionaisSelecao = availableAdicionais
                     .filter(ad => selectedLancheAdicionais[ad.id] !== undefined)
@@ -1666,10 +1501,6 @@ export default function Relatorios() {
                 }
                 await generateIntegrationPDF(data);
             } else if (selectedReport === "dds") {
-                if (!reportDate) {
-                    showToast("Por favor, selecione uma data.", "error");
-                    return;
-                }
                 data = await fetchDDSData();
                 await generateDDSPDF(data);
             } else if (selectedReport === "equipe-trabalho-manha") {
@@ -1702,9 +1533,10 @@ export default function Relatorios() {
     const handleMealJPEG = async (mealType: "almoco" | "janta" | "cafe-da-manha" | "lanche") => {
         if (!selectedReport) return;
         if (!reportDate) {
-            showToast("Por favor, selecione uma data.", "error");
+            setDateValidationError(true);
             return;
         }
+        setDateValidationError(false);
         setLoadingReport(selectedReport + "-" + mealType);
         try {
             // 1. Fetch Data
@@ -1778,9 +1610,10 @@ export default function Relatorios() {
 
     const handleEmployeesDirectJPEG = async () => {
         if (!reportDate) {
-            showToast("Por favor, selecione uma data.", "error");
+            setDateValidationError(true);
             return;
         }
+        setDateValidationError(false);
         setLoadingReport("employees-img");
         try {
             // 1. Fetch Data
@@ -1917,6 +1750,11 @@ export default function Relatorios() {
             border: "border-amber-500/20"
         }
     ];
+    const visibleReports = reports.filter((report) => get(`report_${report.id}`).can_view);
+
+    if (!get("reports").can_view) {
+        return <div className="flex items-center justify-center h-96 text-slate-300">Sem acesso</div>;
+    }
 
     return (
         <div className="space-y-6">
@@ -1934,7 +1772,7 @@ export default function Relatorios() {
             </div>
 
             <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-6">
-                {reports.map((report) => (
+                {visibleReports.map((report) => (
                     <div key={report.id} className={`bg-slate-900/50 backdrop-blur-xl rounded-xl border p-6 shadow-xl transition-all hover:scale-[1.02] ${report.border}`}>
                         <div className={`w-12 h-12 rounded-lg ${report.bg} flex items-center justify-center mb-4`}>
                             <report.icon className={`w-6 h-6 ${report.color}`} />
@@ -1958,6 +1796,7 @@ export default function Relatorios() {
 
                         <button
                             onClick={() => {
+                                setDateValidationError(false);
                                 setSelectedReport(report.id);
                             }}
                             disabled={(loadingReport === "cafe-da-manha" && report.id === "cafe-da-manha") || (loadingReport === "dds" && report.id === "dds")}
@@ -1973,6 +1812,9 @@ export default function Relatorios() {
                     </div>
                 ))}
             </div>
+            {visibleReports.length === 0 && (
+                <p className="text-center text-slate-400">Você não tem acesso a nenhum relatório.</p>
+            )}
 
             {/* Modal */}
             {selectedReport && (
@@ -1983,6 +1825,7 @@ export default function Relatorios() {
                                 setSelectedReport(null);
                                 setIncludeAllStatuses(false);
                                 setIntegrationArrivalDate("");
+                                setDateValidationError(false);
                             }}
                             className="absolute top-4 right-4 text-slate-400 hover:text-white"
                         >
@@ -1992,6 +1835,11 @@ export default function Relatorios() {
                         <h3 className="text-xl font-bold text-white mb-2">
                             {reports.find(r => r.id === selectedReport)?.title}
                         </h3>
+                        <AlertModal
+                            isOpen={dateValidationError && !reportDate}
+                            message="Para gerar este relatório, selecione uma data no campo Data."
+                            onClose={() => setDateValidationError(false)}
+                        />
 
                         {/* Marmitas */}
                         {selectedReport === "marmitas" ? (
@@ -2384,28 +2232,16 @@ export default function Relatorios() {
                                     <span className="text-slate-200 font-medium">Download PDF</span>
                                 </button>
 
-                                <button
-                                    onClick={handleDownloadDeactivatedIntegrationPDF}
-                                    disabled={loadingReport !== null}
-                                    className="w-full flex items-center justify-center gap-3 p-4 bg-slate-800 hover:bg-slate-700 border border-slate-700 rounded-xl transition-all mt-4"
-                                >
-                                    {loadingReport === 'integration-deactivated' ? (
-                                        <Loader2 className="w-8 h-8 text-red-500 animate-spin" />
-                                    ) : (
-                                        <FileDown className="w-8 h-8 text-red-500" />
-                                    )}
-                                    <span className="text-slate-200 font-medium">DESATIVADOS</span>
-                                </button>
                             </>
                         ) : null}
 
                         {/* Jornada Report */}
                         {selectedReport === "jornada" ? (
                             <>
-                                <p className="text-slate-400 text-sm mb-4">Escolha a data do relatório:</p>
+                                <p className="text-slate-400 text-sm mb-4">Filtre os registros de jornada pela data:</p>
                                 {/* Date Selection for Jornada */}
                                 <div className="mb-6">
-                                    <label className="block text-sm font-medium text-slate-300 mb-2">Data do Relatório:</label>
+                                    <label className="block text-sm font-medium text-slate-300 mb-2">Data da Jornada:</label>
                                     <input
                                         type="date"
                                         value={reportDate}
@@ -2480,9 +2316,10 @@ export default function Relatorios() {
                                     <button
                                         onClick={async () => {
                                             if (!reportDate) {
-                                                showToast("Por favor, selecione uma data.", "error");
+                                                setDateValidationError(true);
                                                 return;
                                             }
+                                            setDateValidationError(false);
                                             setLoadingReport("equipe-trabalho-manha");
                                             try {
                                                 const data = await fetchEquipeTrabalhoData("MANHÃ");
@@ -2510,9 +2347,10 @@ export default function Relatorios() {
                                     <button
                                         onClick={async () => {
                                             if (!reportDate) {
-                                                showToast("Por favor, selecione uma data.", "error");
+                                                setDateValidationError(true);
                                                 return;
                                             }
+                                            setDateValidationError(false);
                                             setLoadingReport("equipe-trabalho-noite");
                                             try {
                                                 const data = await fetchEquipeTrabalhoData("NOITE");
@@ -2696,6 +2534,7 @@ export default function Relatorios() {
                                         {previewType === "dds" && "Relatório DDS"}
                                     </h1>
                                     <p className={previewType === "cafe-da-manha" || previewType === "lanche" ? "text-4xl font-bold text-gray-800 mt-4" : "text-gray-500"}>Emitido em: {previewData.reportDate ? new Date(previewData.reportDate + 'T00:00:00').toLocaleDateString('pt-BR') : new Date().toLocaleDateString('pt-BR')}</p>
+                                    {previewType === "integration" && <p className="text-gray-500">Unidade(s): {previewData.unitLabel}</p>}
                                 </div>
                             </div>
                         )}
@@ -3006,7 +2845,6 @@ export default function Relatorios() {
                                         <th className="p-2 whitespace-nowrap">Data Integração</th>
                                         <th className="p-2 text-left whitespace-nowrap">Colaborador</th>
                                         <th className="p-2 whitespace-nowrap">Função</th>
-                                        <th className="p-2 whitespace-nowrap">Tam.</th>
                                         <th className="p-2 whitespace-nowrap">Status</th>
                                     </tr>
                                 </thead>
@@ -3017,8 +2855,7 @@ export default function Relatorios() {
                                             <td className="p-2 border border-black whitespace-nowrap">{emp.integration_date ? new Date(emp.integration_date).toLocaleDateString('pt-BR', { timeZone: 'UTC' }) : "-"}</td>
                                             <td className="p-2 border border-black text-left whitespace-nowrap">{emp.full_name}</td>
                                             <td className="p-2 border border-black whitespace-nowrap">{previewData.functions.find((f: any) => f.id === emp.function_id)?.name || "-"}</td>
-                                            <td className="p-2 border border-black whitespace-nowrap">{emp.tamanho_marmita || "-"}</td>
-                                            <td className="p-2 border border-black whitespace-nowrap">{previewData.statusMap.get(emp.status_id) || "-"}</td>
+                                            <td className="p-2 border border-black whitespace-normal break-words">{previewData.statusMap.get(emp.status_id) || "-"}</td>
                                         </tr>
                                     ))}
                                 </tbody>

@@ -95,6 +95,14 @@ export default function Transferencia() {
     });
   }, [employees, searchTerm, functionFilter]);
 
+  const arrivalPrecedesDeparture = Boolean(
+    transferDate &&
+    transferTime &&
+    arrivalDate &&
+    arrivalTime &&
+    `${arrivalDate}T${arrivalTime}` < `${transferDate}T${transferTime}`
+  );
+
 
 
   const toggleEmployee = (id: number) => {
@@ -107,6 +115,10 @@ export default function Transferencia() {
   const handleTransfer = async () => {
     if (!transferDate || !transferTime || !arrivalDate || !arrivalTime || !targetUnitId || selectedEmployeeIds.length === 0) {
       setAlertMessage("Preencha data/hora de saída, data/hora de chegada, unidade e selecione colaboradores");
+      return;
+    }
+    if (`${arrivalDate}T${arrivalTime}` < `${transferDate}T${transferTime}`) {
+      setAlertMessage("A data e hora de chegada não podem ser anteriores à saída.");
       return;
     }
     setLoadingAction(true);
@@ -229,7 +241,8 @@ export default function Transferencia() {
             type="date"
             value={arrivalDate}
             onChange={(e) => setArrivalDate(e.target.value)}
-            className="w-full px-4 py-2 bg-slate-800 border border-slate-700 rounded-lg text-slate-200 focus:outline-none focus:ring-2 focus:ring-green-500/50"
+            min={transferDate || undefined}
+            className={`w-full px-4 py-2 bg-slate-800 border rounded-lg text-slate-200 focus:outline-none focus:ring-2 focus:ring-green-500/50 ${arrivalPrecedesDeparture ? "border-red-500" : "border-slate-700"}`}
             required
           />
         </div>
@@ -239,11 +252,17 @@ export default function Transferencia() {
             type="time"
             value={arrivalTime}
             onChange={(e) => setArrivalTime(e.target.value)}
-            className="w-full px-4 py-2 bg-slate-800 border border-slate-700 rounded-lg text-slate-200 focus:outline-none focus:ring-2 focus:ring-green-500/50"
+            min={arrivalDate === transferDate ? transferTime || undefined : undefined}
+            className={`w-full px-4 py-2 bg-slate-800 border rounded-lg text-slate-200 focus:outline-none focus:ring-2 focus:ring-green-500/50 ${arrivalPrecedesDeparture ? "border-red-500" : "border-slate-700"}`}
             required
           />
         </div>
       </div>
+      {arrivalPrecedesDeparture && (
+        <p className="text-sm text-red-400" role="alert">
+          A data e hora de chegada não podem ser anteriores à saída.
+        </p>
+      )}
       <div>
         <label className="block text-sm font-medium text-slate-300 mb-2">Unidade de Destino</label>
         <select

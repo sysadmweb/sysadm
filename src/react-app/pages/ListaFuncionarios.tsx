@@ -1,6 +1,8 @@
 import React, { useEffect, useState } from "react";
 import { supabase } from "../supabase";
 import { useAuth } from "../contexts/AuthContext";
+import { getUserUnitScope } from "../unitScope";
+import { getAccommodationCapacity } from "../accommodationCapacity";
 import {
     Search,
     Edit,
@@ -20,7 +22,6 @@ interface Employee {
     accommodation_id: number | null;
     status_id: number;
     function_id: number | null;
-    tamanho_marmita: string | null;
     is_active: boolean;
     created_at: string;
     updated_at: string;
@@ -45,6 +46,7 @@ interface Accommodation {
     id: number;
     name: string;
     unit_id: number;
+    bed_count: number | null;
 }
 
 export default function ListaFuncionarios() {
@@ -54,12 +56,13 @@ export default function ListaFuncionarios() {
     const [statuses, setStatuses] = useState<Status[]>([]);
     const [functions, setFunctions] = useState<Function[]>([]);
     const [accommodations, setAccommodations] = useState<Accommodation[]>([]);
+    const [occupancy, setOccupancy] = useState<Record<number, number>>({});
+    const [occupancyLoaded, setOccupancyLoaded] = useState(false);
     const [isLoading, setIsLoading] = useState(true);
     const [searchTerm, setSearchTerm] = useState("");
     const [sortKey, setSortKey] = useState<keyof Employee | "unit" | "status" | "function" | "accommodation">("full_name");
     const [sortAsc, setSortAsc] = useState(true);
 
-    // Modal state
     const [showModal, setShowModal] = useState(false);
     const [editingEmployee, setEditingEmployee] = useState<Employee | null>(null);
     const [formData, setFormData] = useState({
@@ -69,7 +72,6 @@ export default function ListaFuncionarios() {
         arrival_date: "",
         accommodation_id: null as number | null,
         function_id: null as number | null,
-        tamanho_marmita: "" as string,
     });
 
     const [toast, setToast] = useState<{ text: string; kind: "success" | "error" } | null>(null);
@@ -90,6 +92,7 @@ export default function ListaFuncionarios() {
             if (currentUser) {
                 fetchEmployees();
                 fetchAccommodations();
+                fetchOccupancy();
             } else {
                 setIsLoading(false);
             }
@@ -99,14 +102,10 @@ export default function ListaFuncionarios() {
     const fetchEmployees = async () => {
         setIsLoading(true);
         try {
-            const isSuper = currentUser?.is_super_user;
-            let unitIds: number[] = [];
-            if (!isSuper && currentUser?.id) {
-                const { data: links } = await supabase
-                    .from("usuarios_unidades")
-                    .select("unit_id")
-                    .eq("user_id", currentUser.id);
-                unitIds = Array.isArray(links) ? (links as { unit_id: number }[]).map((l) => l.unit_id) : [];
+            const unitIds = await getUserUnitScope(currentUser);
+            if (unitIds !== null && unitIds.length === 0) {
+                setEmployees([]);
+                return;
             }
 
             // Get status IDs for "TRABALHANDO DISPONIVEL" and "INATIVO"
@@ -126,12 +125,12 @@ export default function ListaFuncionarios() {
             const base = supabase
                 .from("funcionarios")
                 .select(
-                    "id, full_name, arrival_date, departure_date, integration_date, unit_id, accommodation_id, status_id, function_id, tamanho_marmita, is_active, created_at, updated_at"
+                    "id, full_name, arrival_date, departure_date, integration_date, unit_id, accommodation_id, status_id, function_id, is_active, created_at, updated_at"
                 )
                 .eq("is_active", true)
                 .in("status_id", statusIds); // Filter by statuses
 
-            const { data, error } = isSuper || unitIds.length === 0 ? await base : await base.in("unit_id", unitIds);
+            const { data, error } = unitIds === null ? await base : await base.in("unit_id", unitIds);
             if (!error && Array.isArray(data)) {
                 setEmployees(data as Employee[]);
             } else {
@@ -146,7 +145,13 @@ export default function ListaFuncionarios() {
 
     const fetchUnits = async () => {
         try {
-            const { data } = await supabase.from("unidades").select("id, name");
+            const unitIds = await getUserUnitScope(currentUser);
+            if (unitIds !== null && unitIds.length === 0) {
+                setUnits([]);
+                return;
+            }
+            const base = supabase.from("unidades").select("id, name");
+            const { data } = unitIds === null ? await base : await base.in("id", unitIds);
             if (Array.isArray(data)) setUnits(data as Unit[]);
         } catch (error) {
             console.error("Error fetching units:", error);
@@ -173,20 +178,16 @@ export default function ListaFuncionarios() {
 
     const fetchAccommodations = async () => {
         try {
-            const isSuper = currentUser?.is_super_user;
-            let unitIds: number[] = [];
-            if (!isSuper && currentUser?.id) {
-                const { data: links } = await supabase
-                    .from("usuarios_unidades")
-                    .select("unit_id")
-                    .eq("user_id", currentUser.id);
-                unitIds = Array.isArray(links) ? (links as { unit_id: number }[]).map((l) => l.unit_id) : [];
+            const unitIds = await getUserUnitScope(currentUser);
+            if (unitIds !== null && unitIds.length === 0) {
+                setAccommodations([]);
+                return;
             }
             const base = supabase
                 .from("alojamentos")
-                .select("id, name, unit_id, is_active, created_at, updated_at")
+                .select("id, name, unit_id, bed_count, is_active, created_at, updated_at")
                 .eq("is_active", true);
-            const { data, error } = isSuper || unitIds.length === 0 ? await base : await base.in("unit_id", unitIds);
+            const { data, error } = unitIds === null ? await base : await base.in("unit_id", unitIds);
             if (!error && Array.isArray(data)) {
                 setAccommodations(data as Accommodation[]);
             } else {
@@ -197,34 +198,86 @@ export default function ListaFuncionarios() {
         }
     };
 
+    const fetchOccupancy = async () => {
+        setOccupancyLoaded(false);
+        try {
+            const unitIds = await getUserUnitScope(currentUser);
+            if (unitIds !== null && unitIds.length === 0) {
+                setOccupancy({});
+                setOccupancyLoaded(true);
+                return;
+            }
+
+            const base = supabase
+                .from("funcionarios")
+                .select("accommodation_id")
+                .eq("is_active", true)
+                .not("accommodation_id", "is", null);
+            const { data, error } = unitIds === null ? await base : await base.in("unit_id", unitIds);
+            if (error) throw error;
+
+            const counts: Record<number, number> = {};
+            (data || []).forEach(employee => {
+                if (employee.accommodation_id) {
+                    counts[employee.accommodation_id] = (counts[employee.accommodation_id] || 0) + 1;
+                }
+            });
+            setOccupancy(counts);
+            setOccupancyLoaded(true);
+        } catch (error) {
+            console.error("Error fetching accommodation occupancy:", error);
+            showToast("Falha ao verificar a ocupação dos alojamentos.", "error");
+            setOccupancyLoaded(false);
+        }
+    };
+
     const handleSubmit = async (e: React.FormEvent) => {
         e.preventDefault();
         if (!editingEmployee) return;
 
         try {
-            const payload = {
-                full_name: formData.full_name.toUpperCase(),
-                status_id: formData.status_id,
-                integration_date: formData.integration_date || null,
-                arrival_date: formData.arrival_date || null,
-                accommodation_id: formData.accommodation_id,
-                function_id: formData.function_id,
-                tamanho_marmita: formData.tamanho_marmita || null,
-            };
+            if (
+                formData.accommodation_id !== null &&
+                formData.accommodation_id !== editingEmployee.accommodation_id
+            ) {
+                const selectedAccommodation = accommodations.find(item => item.id === formData.accommodation_id);
+                if (!selectedAccommodation || selectedAccommodation.unit_id !== editingEmployee.unit_id) {
+                    showToast("Selecione um alojamento da unidade do funcionário.", "error");
+                    return;
+                }
+
+                const capacity = await getAccommodationCapacity(formData.accommodation_id, editingEmployee.id);
+                if (!capacity.hasSpace) {
+                    showToast(
+                        `O alojamento selecionado atingiu a capacidade máxima (${capacity.occupied}/${capacity.capacity}).`,
+                        "error"
+                    );
+                    void fetchOccupancy();
+                    return;
+                }
+            }
 
             const { error } = await supabase
                 .from("funcionarios")
-                .update(payload)
+                .update({
+                    full_name: formData.full_name.toUpperCase(),
+                    status_id: formData.status_id,
+                    integration_date: formData.integration_date || null,
+                    arrival_date: formData.arrival_date || null,
+                    accommodation_id: formData.accommodation_id,
+                    function_id: formData.function_id,
+                })
                 .eq("id", editingEmployee.id);
-
             if (error) {
                 showToast("Falha ao atualizar funcionário", "error");
                 return;
             }
+
             showToast("Funcionário atualizado", "success");
             setShowModal(false);
             setEditingEmployee(null);
             fetchEmployees();
+            void fetchOccupancy();
         } catch (error) {
             console.error("Error saving employee:", error);
             showToast("Falha ao salvar funcionário", "error");
@@ -240,7 +293,6 @@ export default function ListaFuncionarios() {
             arrival_date: employee.arrival_date || "",
             accommodation_id: employee.accommodation_id,
             function_id: employee.function_id,
-            tamanho_marmita: employee.tamanho_marmita || "",
         });
         setShowModal(true);
     };
@@ -321,70 +373,90 @@ export default function ListaFuncionarios() {
                 />
             </div>
 
-            <div className="hidden md:block bg-slate-900/50 backdrop-blur-xl rounded-xl border border-slate-700/50 overflow-hidden shadow-xl">
-                <div className="overflow-x-auto">
-                    <table className="w-full">
+            <div className="hidden 2xl:block bg-slate-900/50 backdrop-blur-xl rounded-xl border border-slate-700/50 overflow-hidden shadow-xl">
+                    <table className="w-full table-fixed">
+                        <colgroup>
+                            <col className="w-[9%]" />
+                            <col className="w-[9%]" />
+                            <col className="w-[22%]" />
+                            <col className="w-[13%]" />
+                            <col className="w-[17%]" />
+                            <col className="w-[10%]" />
+                            <col className="w-[11%]" />
+                            <col className="w-[9%]" />
+                        </colgroup>
                         <thead className="bg-slate-800/50 border-b border-slate-700/50">
                             <tr>
                                 {[
-                                    { key: "arrival_date", label: "Chegada á Obra" },
-                                    { key: "integration_date", label: "Data Integração" },
-                                    { key: "full_name", label: "Nome" },
-                                    { key: "accommodation", label: "Alojamento" },
-                                    { key: "function", label: "Função" },
-                                    { key: "unit", label: "Unidade" },
+                                    { key: "arrival_date", label: "DATA CHEGADA" },
+                                    { key: "integration_date", label: "INTEGRAÇÃO" },
+                                    { key: "full_name", label: "NOME" },
+                                    { key: "accommodation", label: "ALOJAMENTO" },
+                                    { key: "function", label: "FUNÇÃO" },
+                                    { key: "unit", label: "UNIDADE" },
+                                    { key: "status", label: "STATUS" },
                                 ].map((col) => (
-                                    <th key={col.key} className="px-6 py-4 text-center text-sm font-semibold text-slate-300">
+                                    <th key={col.key} className="px-2 py-3 text-center text-xs font-semibold text-slate-300">
                                         <button
                                             type="button"
                                             onClick={() => {
                                                 if (sortKey === col.key) setSortAsc(!sortAsc);
                                                 else { setSortKey(col.key as any); setSortAsc(true); }
                                             }}
-                                            className="flex items-center justify-center gap-1 hover:text-slate-100 w-full"
+                                            className="flex items-center justify-center gap-1 hover:text-slate-100 w-full whitespace-normal break-words"
                                         >
                                             <span>{col.label}</span>
                                             {sortKey === col.key ? (sortAsc ? <ChevronUp className="w-4 h-4" /> : <ChevronDown className="w-4 h-4" />) : null}
                                         </button>
                                     </th>
                                 ))}
-                                <th className="px-6 py-4 text-center text-sm font-semibold text-slate-300">Ação</th>
+                                <th className="px-2 py-3 text-center text-xs font-semibold text-slate-300">AÇÃO</th>
                             </tr>
                         </thead>
                         <tbody className="divide-y divide-slate-700/50">
                             {displayedEmployees.map((employee) => {
-                                const isInactive = statuses.find(s => s.id === employee.status_id)?.name === "INATIVO";
+                                const employeeStatus = statuses.find(s => s.id === employee.status_id)?.name;
+                                const isInactive = employeeStatus === "INATIVO";
+                                const isWorking = employeeStatus === "TRABALHANDO DISPONIVEL";
                                 const rowTextClass = isInactive ? "text-red-400" : "text-slate-300";
-                                const nameTextClass = isInactive ? "text-red-400" : "text-slate-200";
+                                const nameTextClass = isInactive ? "text-red-400" : isWorking ? "text-green-400" : "text-slate-200";
                                 const iconClass = isInactive ? "text-red-400" : "text-blue-400";
 
                                 return (
                                     <tr key={employee.id} className={`hover:bg-slate-800/30 transition-colors ${isInactive ? "bg-red-500/5" : ""}`}>
-                                        <td className={`px-6 py-4 text-center font-mono text-sm ${rowTextClass}`}>
+                                        <td className={`px-2 py-3 text-center align-middle font-mono text-[11px] break-words ${rowTextClass}`}>
+                                            <strong>
                                             {employee.arrival_date ? new Date(employee.arrival_date).toLocaleDateString('pt-BR', { timeZone: 'UTC' }) : "-"}
+                                            </strong>
                                         </td>
-                                        <td className={`px-6 py-4 text-center font-mono text-sm ${rowTextClass}`}>
+                                        <td className={`px-2 py-3 text-center align-middle font-mono text-[11px] break-words ${rowTextClass}`}>
+                                            <strong>
                                             {employee.integration_date ? new Date(employee.integration_date).toLocaleDateString('pt-BR', { timeZone: 'UTC' }) : "-"}
+                                            </strong>
                                         </td>
-                                        <td className="px-6 py-4 whitespace-nowrap">
-                                            <div className="flex items-center gap-2">
-                                                <UserCircle className={`w-5 h-5 ${iconClass}`} />
-                                                <span className={`font-medium ${nameTextClass}`}>{employee.full_name}</span>
+                                        <td className="px-2 py-3 align-middle">
+                                            <div className="flex items-center gap-1 min-w-0">
+                                                <UserCircle className={`w-4 h-4 shrink-0 ${iconClass}`} />
+                                                <strong className={`font-medium whitespace-nowrap ${nameTextClass}`} title={employee.full_name}>{employee.full_name}</strong>
                                             </div>
                                         </td>
-                                        <td className={`px-6 py-4 text-center ${rowTextClass}`}>
-                                            {accommodations.find((a) => a.id === employee.accommodation_id)?.name || "-"}
+                                        <td className={`px-2 py-3 text-center text-sm whitespace-normal break-words align-middle ${rowTextClass}`}>
+                                            <strong>{accommodations.find((a) => a.id === employee.accommodation_id)?.name || "-"}</strong>
                                         </td>
-                                        <td className={`px-6 py-4 text-center ${rowTextClass}`}>
-                                            {functions.find((f) => f.id === employee.function_id)?.name || "-"}
+                                        <td className={`px-2 py-3 text-center text-sm whitespace-nowrap align-middle ${rowTextClass}`} title={functions.find((f) => f.id === employee.function_id)?.name || "-"}>
+                                            <strong>{functions.find((f) => f.id === employee.function_id)?.name || "-"}</strong>
                                         </td>
-                                        <td className={`px-6 py-4 text-center ${rowTextClass}`}>
-                                            {units.find((u) => u.id === employee.unit_id)?.name || "-"}
+                                        <td className={`px-2 py-3 text-center text-sm whitespace-normal break-words align-middle ${rowTextClass}`}>
+                                            <strong>{units.find((u) => u.id === employee.unit_id)?.name || "-"}</strong>
                                         </td>
-                                        <td className="px-6 py-4 whitespace-nowrap text-center">
+                                        <td className={`px-2 py-3 text-center text-sm whitespace-normal break-words align-middle ${rowTextClass}`}>
+                                            <strong>{statuses.find((s) => s.id === employee.status_id)?.name || "-"}</strong>
+                                        </td>
+                                        <td className="px-2 py-3 text-center align-middle">
                                             <button
                                                 onClick={() => openEditModal(employee)}
-                                                className={`p-2 rounded-lg transition-all ${isInactive ? "text-red-400 hover:bg-red-500/10" : "text-blue-400 hover:bg-blue-500/10"}`}
+                                                className={`p-1 rounded-lg transition-all ${isInactive ? "text-red-400 hover:bg-red-500/10" : "text-blue-400 hover:bg-blue-500/10"}`}
+                                                title="Editar"
                                             >
                                                 <Edit className="w-4 h-4" />
                                             </button>
@@ -394,78 +466,54 @@ export default function ListaFuncionarios() {
                             })}
                         </tbody>
                     </table>
-                </div>
             </div>
 
-            {/* Mobile View */}
-            <div className="md:hidden space-y-4">
+            {/* Compact row view */}
+            <div className="2xl:hidden space-y-2">
                 {displayedEmployees.map((employee) => {
-                    const isInactive = statuses.find(s => s.id === employee.status_id)?.name === "INATIVO";
+                    const employeeStatus = statuses.find(s => s.id === employee.status_id)?.name;
+                    const isInactive = employeeStatus === "INATIVO";
+                    const isWorking = employeeStatus === "TRABALHANDO DISPONIVEL";
                     const iconClass = isInactive ? "text-red-400" : "text-blue-400";
-                    const nameTextClass = isInactive ? "text-red-400" : "text-slate-100";
+                    const nameTextClass = isInactive ? "text-red-400" : isWorking ? "text-green-400" : "text-slate-100";
+                    const statusTextClass = isInactive ? "text-red-400" : "text-slate-200";
+                    const valueTextClass = isInactive ? "text-red-400" : "text-slate-200";
+                    const labelTextClass = isInactive ? "text-red-400" : "text-slate-500";
+                    const functionName = functions.find((f) => f.id === employee.function_id)?.name || "-";
+                    const unitName = units.find((u) => u.id === employee.unit_id)?.name || "-";
+                    const accommodationName = accommodations.find((a) => a.id === employee.accommodation_id)?.name || "-";
+                    const statusName = statuses.find((s) => s.id === employee.status_id)?.name || "-";
 
                     return (
-                        <div key={employee.id} className="bg-slate-900/50 backdrop-blur-xl rounded-xl border border-slate-700/50 overflow-hidden shadow-xl">
-                            {/* Header Section */}
-                            <div className="p-4 border-b border-slate-700/50 bg-slate-800/30">
-                                <div className="flex items-start justify-between gap-3">
-                                    <div className="flex items-center gap-3 flex-1 min-w-0">
-                                        <div className="p-2 bg-slate-800 rounded-lg shrink-0">
-                                            <UserCircle className={`w-6 h-6 ${iconClass}`} />
-                                        </div>
-                                        <div className="min-w-0">
-                                            <h3 className={`font-semibold text-base truncate ${nameTextClass}`}>{employee.full_name}</h3>
-                                            <div className="flex items-center gap-2 mt-1">
-                                                <span className="text-xs font-mono text-slate-400 bg-slate-800/50 px-2 py-0.5 rounded">
-                                                    {employee.arrival_date ? new Date(employee.arrival_date).toLocaleDateString('pt-BR', { timeZone: 'UTC' }) : "-"}
-                                                </span>
-                                            </div>
-                                        </div>
-                                    </div>
+                        <div key={employee.id} className={`grid grid-cols-1 gap-2 rounded-xl border px-3 py-2 md:grid-cols-[minmax(0,1.35fr)_minmax(0,1fr)_minmax(0,1.5fr)_auto] md:items-center md:gap-4 ${isInactive ? "border-red-500/40 bg-red-500/5" : "border-slate-700/50 bg-slate-900/50"}`}>
+                            <div className="min-w-0">
+                                <div className="flex items-center gap-2 min-w-0">
+                                    <UserCircle className={`w-4 h-4 shrink-0 ${iconClass}`} />
+                                    <strong className={`min-w-0 flex-1 text-sm font-medium whitespace-nowrap overflow-hidden text-ellipsis ${nameTextClass}`} title={employee.full_name}>
+                                        {employee.full_name}
+                                    </strong>
+                                </div>
+                                <div className="mt-1 space-y-1 pl-6 text-xs">
+                                    <div><span className={`${labelTextClass} uppercase`}>DATA CHEGADA: </span><strong className={valueTextClass}>{employee.arrival_date ? new Date(employee.arrival_date).toLocaleDateString('pt-BR', { timeZone: 'UTC' }) : "-"}</strong></div>
+                                    <div><span className={`${labelTextClass} uppercase`}>INTEGRAÇÃO: </span><strong className={valueTextClass}>{employee.integration_date ? new Date(employee.integration_date).toLocaleDateString('pt-BR', { timeZone: 'UTC' }) : "-"}</strong></div>
                                 </div>
                             </div>
-
-                            {/* Content Section */}
-                            <div className="p-4 grid grid-cols-2 gap-4">
-                                <div>
-                                    <p className="text-slate-500 text-xs uppercase tracking-wider font-medium mb-1">Função</p>
-                                    <p className="text-slate-200 text-sm font-medium truncate">
-                                        {functions.find((f) => f.id === employee.function_id)?.name || "-"}
-                                    </p>
-                                </div>
-                                <div>
-                                    <p className="text-slate-500 text-xs uppercase tracking-wider font-medium mb-1">Unidade</p>
-                                    <p className="text-slate-200 text-sm font-medium truncate">
-                                        {units.find((u) => u.id === employee.unit_id)?.name || "-"}
-                                    </p>
-                                </div>
-                                <div>
-                                    <p className="text-slate-500 text-xs uppercase tracking-wider font-medium mb-1">Alojamento</p>
-                                    <p className="text-slate-200 text-sm font-medium truncate">
-                                        {accommodations.find((a) => a.id === employee.accommodation_id)?.name || "-"}
-                                    </p>
-                                </div>
-                                <div>
-                                    <p className="text-slate-500 text-xs uppercase tracking-wider font-medium mb-1">Status</p>
-                                    <span className={`inline-flex items-center px-2 py-0.5 rounded text-xs font-medium ${statuses.find((s) => s.id === employee.status_id)?.name === "TRABALHANDO DISPONIVEL"
-                                        ? "bg-green-500/10 text-green-400 border border-green-500/20"
-                                        : isInactive
-                                            ? "bg-red-500/10 text-red-400 border border-red-500/20"
-                                            : "bg-slate-700/50 text-slate-300 border border-slate-600/50"
-                                        }`}>
-                                        {statuses.find((s) => s.id === employee.status_id)?.name || "-"}
-                                    </span>
-                                </div>
+                            <div className="grid grid-cols-2 gap-x-3 gap-y-1 text-xs md:grid-cols-1">
+                                <div className="min-w-0"><span className={`${labelTextClass} uppercase`}>UNIDADE: </span><strong className={`${valueTextClass} whitespace-normal break-words`}>{unitName}</strong></div>
+                                <div className="min-w-0"><span className={`${labelTextClass} uppercase`}>ALOJAMENTO: </span><strong className={`${valueTextClass} whitespace-normal break-words`}>{accommodationName}</strong></div>
                             </div>
-
-                            {/* Actions Footer */}
-                            <div className="px-4 py-3 bg-slate-800/20 border-t border-slate-700/50 flex justify-end gap-2">
+                            <div className="grid grid-cols-2 gap-x-3 gap-y-1 text-xs md:grid-cols-1">
+                                <div className="min-w-0"><span className={`${labelTextClass} uppercase`}>FUNÇÃO: </span><strong className={`${valueTextClass} whitespace-nowrap overflow-hidden text-ellipsis`} title={functionName}>{functionName}</strong></div>
+                                <div className="min-w-0"><span className={`${labelTextClass} uppercase`}>STATUS: </span><strong className={`${statusTextClass} whitespace-normal break-words`}>{statusName}</strong></div>
+                            </div>
+                            <div className="flex justify-center md:-translate-x-[35px] md:justify-start">
                                 <button
                                     onClick={() => openEditModal(employee)}
-                                    className="flex-1 flex items-center justify-center gap-2 p-2 text-blue-400 bg-blue-500/5 hover:bg-blue-500/10 border border-blue-500/20 rounded-lg transition-all active:scale-95"
+                                    className={`flex items-center gap-2 rounded-lg px-1 py-1 text-xs font-medium ${isInactive ? "text-red-400 hover:bg-red-500/10" : "text-white hover:bg-blue-500/10"}`}
+                                    title="Editar"
                                 >
-                                    <Edit className="w-4 h-4" />
-                                    <span className="text-xs font-medium">Editar</span>
+                                    <Edit className={`w-4 h-4 ${iconClass}`} />
+                                    <span>EDITAR</span>
                                 </button>
                             </div>
                         </div>
@@ -473,7 +521,7 @@ export default function ListaFuncionarios() {
                 })}
             </div>
 
-            {showModal && (
+            {showModal && editingEmployee && (
                 <div className="fixed inset-0 bg-black/50 backdrop-blur-sm flex items-center justify-center p-4 z-50">
                     <div className="bg-slate-900 rounded-xl border border-slate-700 p-6 w-full max-w-md shadow-2xl overflow-y-auto max-h-[90vh]">
                         <h2 className="text-xl font-bold text-slate-100 mb-4">Editar Funcionário</h2>
@@ -491,62 +539,53 @@ export default function ListaFuncionarios() {
                             <div>
                                 <label className="block text-sm font-medium text-slate-300 mb-2">Alojamento</label>
                                 <select
-                                    value={formData.accommodation_id || ""}
-                                    onChange={(e) => setFormData({ ...formData, accommodation_id: e.target.value ? parseInt(e.target.value) : null })}
+                                    value={formData.accommodation_id ?? ""}
+                                    onChange={(e) => setFormData({ ...formData, accommodation_id: e.target.value ? Number(e.target.value) : null })}
+                                    disabled={!occupancyLoaded}
                                     className="w-full px-4 py-2 bg-slate-800 border border-slate-700 rounded-lg text-slate-200 focus:outline-none focus:ring-2 focus:ring-blue-500/50"
                                 >
                                     <option value="">Nenhum</option>
-                                    {accommodations.map((acc) => (
-                                        <option key={acc.id} value={acc.id}>{acc.name}</option>
-                                    ))}
+                                    {accommodations
+                                        .filter(acc => {
+                                            if (acc.unit_id !== editingEmployee.unit_id && acc.id !== formData.accommodation_id) {
+                                                return false;
+                                            }
+                                            if (!occupancyLoaded && acc.id !== formData.accommodation_id) {
+                                                return false;
+                                            }
+                                            const isFull = (occupancy[acc.id] || 0) >= (acc.bed_count || 0);
+                                            return !isFull || acc.id === formData.accommodation_id;
+                                        })
+                                        .map(acc => (
+                                            <option key={acc.id} value={acc.id} disabled={acc.unit_id !== editingEmployee.unit_id}>
+                                                {acc.name} ({occupancy[acc.id] || 0}/{acc.bed_count || 0})
+                                            </option>
+                                        ))}
                                 </select>
                             </div>
                             <div>
                                 <label className="block text-sm font-medium text-slate-300 mb-2">Função</label>
                                 <select
-                                    value={formData.function_id || ""}
-                                    onChange={(e) => setFormData({ ...formData, function_id: e.target.value ? parseInt(e.target.value) : null })}
+                                    value={formData.function_id ?? ""}
+                                    onChange={(e) => setFormData({ ...formData, function_id: e.target.value ? Number(e.target.value) : null })}
                                     className="w-full px-4 py-2 bg-slate-800 border border-slate-700 rounded-lg text-slate-200 focus:outline-none focus:ring-2 focus:ring-blue-500/50"
                                 >
                                     <option value="">Nenhuma</option>
-                                    {functions.map((func) => (
+                                    {functions.map(func => (
                                         <option key={func.id} value={func.id}>{func.name}</option>
                                     ))}
                                 </select>
-                            </div>
-                            <label className="block text-sm font-medium text-slate-300 mb-2">Tamanho da Marmita</label>
-                            <div className="flex flex-wrap gap-4">
-                                {[
-                                    { value: "P", label: "Pequena (P)" },
-                                    { value: "M", label: "Média (M)" },
-                                    { value: "G", label: "Grande (G)" },
-                                ].map((option) => (
-                                    <label key={option.value} className="inline-flex items-center gap-2 text-slate-200">
-                                        <input
-                                            type="checkbox"
-                                            checked={formData.tamanho_marmita === option.value}
-                                            onChange={() =>
-                                                setFormData({
-                                                    ...formData,
-                                                    tamanho_marmita: formData.tamanho_marmita === option.value ? "" : option.value,
-                                                })
-                                            }
-                                            className="w-4 h-4 rounded border-slate-600 bg-slate-800 text-blue-500 focus:ring-blue-500"
-                                        />
-                                        <span>{option.label}</span>
-                                    </label>
-                                ))}
                             </div>
                             <div>
                                 <label className="block text-sm font-medium text-slate-300 mb-2">Status</label>
                                 <select
                                     value={formData.status_id || ""}
-                                    onChange={(e) => setFormData({ ...formData, status_id: e.target.value ? parseInt(e.target.value) : 0 })}
+                                    onChange={(e) => setFormData({ ...formData, status_id: e.target.value ? Number(e.target.value) : 0 })}
                                     className="w-full px-4 py-2 bg-slate-800 border border-slate-700 rounded-lg text-slate-200 focus:outline-none focus:ring-2 focus:ring-blue-500/50"
                                 >
                                     {statuses
-                                        .filter(s => ["TRABALHANDO DISPONIVEL", "INATIVO"].includes(s.name))
-                                        .map((status) => (
+                                        .filter(status => ["TRABALHANDO DISPONIVEL", "INATIVO"].includes(status.name))
+                                        .map(status => (
                                             <option key={status.id} value={status.id}>{status.name}</option>
                                         ))}
                                 </select>
@@ -572,7 +611,10 @@ export default function ListaFuncionarios() {
                             <div className="flex gap-3 pt-4">
                                 <button
                                     type="button"
-                                    onClick={() => setShowModal(false)}
+                                    onClick={() => {
+                                        setShowModal(false);
+                                        setEditingEmployee(null);
+                                    }}
                                     className="flex-1 px-4 py-2 bg-slate-800 text-slate-300 rounded-lg hover:bg-slate-700 transition-all"
                                 >
                                     Cancelar
@@ -586,9 +628,9 @@ export default function ListaFuncionarios() {
                             </div>
                         </form>
                     </div>
-                </div >
-            )
-            }
+                </div>
+            )}
+
         </div >
     );
 }

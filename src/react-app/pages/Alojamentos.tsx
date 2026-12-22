@@ -3,6 +3,7 @@ import { Accommodation, Unit, Fornecedor, Status } from "@/shared/types";
 import { Plus, Edit, Trash2, Loader2, Home, Truck, X, Check } from "lucide-react";
 import { supabase } from "@/react-app/supabase";
 import { useAuth } from "@/react-app/contexts/AuthContext";
+import { getUserUnitScope } from "@/react-app/unitScope";
 
 export default function Alojamentos() {
   const { user: currentUser } = useAuth();
@@ -67,20 +68,16 @@ export default function Alojamentos() {
 
   const fetchAccommodations = async () => {
     try {
-      const isSuper = currentUser?.is_super_user;
-      let unitIds: number[] = [];
-      if (!isSuper && currentUser?.id) {
-        const { data: links } = await supabase
-          .from("usuarios_unidades")
-          .select("unit_id")
-          .eq("user_id", currentUser.id);
-        unitIds = Array.isArray(links) ? (links as { unit_id: number }[]).map((l) => l.unit_id) : [];
+      const unitIds = await getUserUnitScope(currentUser);
+      if (unitIds !== null && unitIds.length === 0) {
+        setAccommodations([]);
+        return;
       }
       const base = supabase
         .from("alojamentos")
         .select("id, name, unit_id, bed_count, is_active, created_at, updated_at")
         .eq("is_active", true);
-      const { data, error } = isSuper || unitIds.length === 0 ? await base : await base.in("unit_id", unitIds);
+      const { data, error } = unitIds === null ? await base : await base.in("unit_id", unitIds);
       if (!error && Array.isArray(data)) {
         // Fetch linked suppliers for each accommodation
         const accoms = data as Accommodation[];
@@ -386,7 +383,7 @@ export default function Alojamentos() {
                 <td className="px-6 py-4 text-center text-slate-400">{accommodation.bed_count || 0}</td>
                 <td className="px-6 py-4 text-center text-slate-400">{employeeCounts[accommodation.id] || 0}</td>
                 <td className="px-6 py-4 text-center text-slate-400">
-                  {(accommodation.bed_count || 0) - (employeeCounts[accommodation.id] || 0)}
+                  {Math.max((accommodation.bed_count || 0) - (employeeCounts[accommodation.id] || 0), 0)}
                 </td>
                 <td className="px-6 py-4">
                   <div className="flex items-center justify-end gap-2">
@@ -434,7 +431,7 @@ export default function Alojamentos() {
                     </p>
                   )}
                   <p className="text-slate-500 text-xs mt-1">
-                    Vagas: {(accommodation.bed_count || 0) - (employeeCounts[accommodation.id] || 0)}
+                    Vagas: {Math.max((accommodation.bed_count || 0) - (employeeCounts[accommodation.id] || 0), 0)}
                   </p>
                 </div>
               </div>

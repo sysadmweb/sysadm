@@ -1,28 +1,41 @@
-import { useEffect, useState } from "react";
+import { useCallback, useEffect, useState } from "react";
 import { DashboardStats } from "@/shared/types";
 import { supabase } from "@/react-app/supabase";
 import { usePagePermissions } from "@/react-app/hooks/usePermissions";
 import { Loader2, UserCheck, Home, DollarSign, TagIcon } from "lucide-react";
 
 import { useAuth } from "@/react-app/contexts/AuthContext";
+import { getUserUnitScope } from "@/react-app/unitScope";
 
 export default function Dashboard() {
   const perms = usePagePermissions("dashboard");
-  const { user: currentUser } = useAuth();
+  const { user: currentUser, isLoading: authLoading } = useAuth();
   const [stats, setStats] = useState<DashboardStats | null>(null);
   const [isLoading, setIsLoading] = useState(true);
 
   const [totalCost, setTotalCost] = useState(0);
 
-  useEffect(() => {
-    fetchStats();
-  }, []);
-
-  const fetchStats = async () => {
+  const fetchStats = useCallback(async () => {
+    setIsLoading(true);
     try {
       type EmployeeLite = { id: number; full_name: string; function_id: number | null; unit_id: number | null; accommodation_id: number | null; is_active: boolean; arrival_date: string | null; status_id: number | null };
       type FunctionLite = { id: number; name: string };
 
+      const unitIds = await getUserUnitScope(currentUser);
+      if (!currentUser || (unitIds !== null && unitIds.length === 0)) {
+        setTotalCost(0);
+        setStats({
+          total_employees: 0,
+          active_employees: 0,
+          inactive_employees: 0,
+          total_beds: 0,
+          occupied_beds: 0,
+          available_beds: 0,
+          total_accommodations: 0,
+          employees_by_function: [],
+        });
+        return;
+      }
 
       const employeeCountQuery = supabase
         .from("funcionarios")
@@ -35,22 +48,13 @@ export default function Dashboard() {
         .from("alojamentos")
         .select("id")
         .eq("is_active", true);
-      const isSuper = currentUser?.is_super_user;
-      let unitIds: number[] = [];
-      if (!isSuper && currentUser?.id) {
-        const { data: links } = await supabase
-          .from("usuarios_unidades")
-          .select("unit_id")
-          .eq("user_id", currentUser.id);
-        unitIds = Array.isArray(links) ? (links as { unit_id: number }[]).map((l) => l.unit_id) : [];
-      }
 
       const [{ count: totalEmployees }, { data: employees }, { data: functions }, { data: statuses }, { data: accRows }, { data: invoices }, { data: manualPurchases }] = await Promise.all([
-        isSuper || unitIds.length === 0 ? employeeCountQuery : employeeCountQuery.in("unit_id", unitIds),
-        isSuper || unitIds.length === 0 ? employeesQuery : employeesQuery.in("unit_id", unitIds),
+        unitIds === null ? employeeCountQuery : employeeCountQuery.in("unit_id", unitIds),
+        unitIds === null ? employeesQuery : employeesQuery.in("unit_id", unitIds),
         supabase.from("funcoes").select("id, name").eq("is_active", true),
         supabase.from("status").select("id, name"),
-        isSuper || unitIds.length === 0 ? accommodationsQuery : accommodationsQuery.in("unit_id", unitIds),
+        unitIds === null ? accommodationsQuery : accommodationsQuery.in("unit_id", unitIds),
         supabase.from("notas_fiscais").select("total_value"),
         supabase.from("compras_manuais").select("total_value").eq("is_active", true),
       ]);
@@ -98,6 +102,7 @@ export default function Dashboard() {
       });
     } catch (error) {
       console.error("Dashboard stats error:", error);
+      setTotalCost(0);
       setStats({
         total_employees: 0,
         active_employees: 0,
@@ -111,7 +116,11 @@ export default function Dashboard() {
     } finally {
       setIsLoading(false);
     }
-  };
+  }, [currentUser]);
+
+  useEffect(() => {
+    if (!authLoading) void fetchStats();
+  }, [authLoading, fetchStats]);
 
   if (!perms.can_view) {
     return <div className="flex items-center justify-center h-96 text-slate-300">Sem acesso</div>;

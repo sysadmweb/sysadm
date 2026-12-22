@@ -3,9 +3,10 @@ import { Room, Accommodation } from "@/shared/types";
 import { Plus, Edit, Trash2, Loader2, Bed } from "lucide-react";
 import { supabase } from "@/react-app/supabase";
 import { useAuth } from "@/react-app/contexts/AuthContext";
+import { getUserUnitScope } from "@/react-app/unitScope";
 
 export default function Quartos() {
-  const { user: currentUser } = useAuth();
+  const { user: currentUser, isLoading: authLoading } = useAuth();
   const [rooms, setRooms] = useState<Room[]>([]);
   const [accommodations, setAccommodations] = useState<Accommodation[]>([]);
   const [isLoading, setIsLoading] = useState(true);
@@ -24,26 +25,29 @@ export default function Quartos() {
   };
 
   useEffect(() => {
+    if (authLoading) return;
+    if (!currentUser) {
+      setRooms([]);
+      setAccommodations([]);
+      setIsLoading(false);
+      return;
+    }
     fetchAccommodations();
     fetchRooms();
-  }, []);
+  }, [authLoading, currentUser]);
 
   const fetchRooms = async () => {
     try {
-      const isSuper = currentUser?.is_super_user;
-      let unitIds: number[] = [];
-      if (!isSuper && currentUser?.id) {
-        const { data: links } = await supabase
-          .from("user_units")
-          .select("unit_id")
-          .eq("user_id", currentUser.id);
-        unitIds = Array.isArray(links) ? (links as { unit_id: number }[]).map((l) => l.unit_id) : [];
+      const unitIds = await getUserUnitScope(currentUser);
+      if (unitIds !== null && unitIds.length === 0) {
+        setRooms([]);
+        return;
       }
       const accBase = supabase
         .from("accommodations")
         .select("id")
         .eq("is_active", true);
-      const { data: accRows } = isSuper || unitIds.length === 0 ? await accBase : await accBase.in("unit_id", unitIds);
+      const { data: accRows } = unitIds === null ? await accBase : await accBase.in("unit_id", unitIds);
       const accIds = Array.isArray(accRows) ? (accRows as { id: number }[]).map((a) => a.id) : [];
       const { data, error } = await supabase
         .from("rooms")
@@ -64,20 +68,16 @@ export default function Quartos() {
 
   const fetchAccommodations = async () => {
     try {
-      const isSuper = currentUser?.is_super_user;
-      let unitIds: number[] = [];
-      if (!isSuper && currentUser?.id) {
-        const { data: links } = await supabase
-          .from("user_units")
-          .select("unit_id")
-          .eq("user_id", currentUser.id);
-        unitIds = Array.isArray(links) ? (links as { unit_id: number }[]).map((l) => l.unit_id) : [];
+      const unitIds = await getUserUnitScope(currentUser);
+      if (unitIds !== null && unitIds.length === 0) {
+        setAccommodations([]);
+        return;
       }
       const base = supabase
         .from("accommodations")
         .select("id, name, unit_id, is_active, created_at, updated_at")
         .eq("is_active", true);
-      const { data, error } = isSuper || unitIds.length === 0 ? await base : await base.in("unit_id", unitIds);
+      const { data, error } = unitIds === null ? await base : await base.in("unit_id", unitIds);
       if (!error && Array.isArray(data)) {
         setAccommodations(data as Accommodation[]);
       } else {

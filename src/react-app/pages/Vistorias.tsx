@@ -1,6 +1,7 @@
 import { useEffect, useState } from "react";
 import { supabase } from "@/react-app/supabase";
 import { useAuth } from "@/react-app/contexts/AuthContext";
+import { getUserUnitScope } from "@/react-app/unitScope";
 import { Plus, Loader2, ClipboardCheck, Home, Image as ImageIcon, X, Trash2, Edit, Download } from "lucide-react";
 import imageCompression from 'browser-image-compression';
 
@@ -71,15 +72,10 @@ export default function Vistorias() {
 
     const fetchAccommodations = async () => {
         try {
-            const isSuper = currentUser?.is_super_user;
-            let unitIds: number[] = [];
-
-            if (!isSuper && currentUser?.id) {
-                const { data: links } = await supabase
-                    .from("usuarios_unidades")
-                    .select("unit_id")
-                    .eq("user_id", currentUser.id);
-                unitIds = Array.isArray(links) ? (links as { unit_id: number }[]).map((l) => l.unit_id) : [];
+            const unitIds = await getUserUnitScope(currentUser);
+            if (unitIds !== null && unitIds.length === 0) {
+                setAccommodations([]);
+                return;
             }
 
             const base = supabase
@@ -87,7 +83,7 @@ export default function Vistorias() {
                 .select("id, name, unit_id")
                 .eq("is_active", true);
 
-            const { data, error } = isSuper || unitIds.length === 0
+            const { data, error } = unitIds === null
                 ? await base
                 : await base.in("unit_id", unitIds);
 
@@ -103,11 +99,41 @@ export default function Vistorias() {
 
     const fetchInspections = async () => {
         try {
-            const { data, error } = await supabase
+            const unitIds = await getUserUnitScope(currentUser);
+            if (unitIds !== null && unitIds.length === 0) {
+                setInspections([]);
+                setInspectedAccommodationIds([]);
+                setInspectionPhotos({});
+                return;
+            }
+
+            let accommodationIds: number[] | null = null;
+            if (unitIds !== null) {
+                const { data: accommodationRows, error: accommodationError } = await supabase
+                    .from("alojamentos")
+                    .select("id")
+                    .eq("is_active", true)
+                    .in("unit_id", unitIds);
+                if (accommodationError) throw accommodationError;
+                accommodationIds = Array.isArray(accommodationRows)
+                    ? (accommodationRows as { id: number }[]).map((row) => row.id)
+                    : [];
+                if (accommodationIds.length === 0) {
+                    setInspections([]);
+                    setInspectedAccommodationIds([]);
+                    setInspectionPhotos({});
+                    return;
+                }
+            }
+
+            const base = supabase
                 .from("inspecoes")
                 .select("*")
                 .eq("is_active", true)
                 .order("created_at", { ascending: false });
+            const { data, error } = accommodationIds === null
+                ? await base
+                : await base.in("accommodation_id", accommodationIds);
 
             if (!error && Array.isArray(data)) {
                 const list = data as Inspection[];
@@ -135,6 +161,9 @@ export default function Vistorias() {
             }
         } catch (error) {
             console.error("Error fetching inspections:", error);
+            setInspections([]);
+            setInspectedAccommodationIds([]);
+            setInspectionPhotos({});
         }
     };
 
