@@ -1,4 +1,4 @@
-import { createContext, ReactNode, useContext, useEffect, useMemo, useState } from "react";
+import { createContext, createElement, ReactNode, useContext, useEffect, useMemo, useState } from "react";
 import { supabase } from "@/react-app/supabase";
 import { useAuth } from "@/react-app/contexts/AuthContext";
 
@@ -82,7 +82,7 @@ export function PermissionsProvider({ children }: { children: ReactNode }) {
   const get = useMemo(() => (key: string): Perm => map[key] ?? defaultPerm, [map]);
   const value = useMemo(() => ({ get, isLoading, error }), [get, isLoading, error]);
 
-  return <PermissionsContext.Provider value={value}>{children}</PermissionsContext.Provider>;
+  return createElement(PermissionsContext.Provider, { value }, children);
 }
 
 export function usePermissions() {
