@@ -34,7 +34,10 @@ import {
 export default function Layout() {
     const { user, logout } = useAuth();
     const navigate = useNavigate();
-    const [dbStatus, setDbStatus] = useState<{ ok: boolean; message: string } | null>(null);
+    const [dbStatus, setDbStatus] = useState<{
+        state: "connected" | "warning" | "disconnected";
+        message: string;
+    } | null>(null);
     const { get } = usePermissions();
     const [mobileOpen, setMobileOpen] = useState(false);
     const [expandedMenus, setExpandedMenus] = useState<string[]>([]);
@@ -58,10 +61,20 @@ export default function Layout() {
 
     useEffect(() => {
         const check = async () => {
-            const { error } = await supabase.from("unidades").select("id", { head: true }).limit(1);
-            setDbStatus({ ok: !error, message: !error ? "Conexão ativa" : "Sem conexão" });
+            try {
+                const { error } = await supabase.from("usuarios").select("id", { head: true }).limit(1);
+                if (!error) {
+                    setDbStatus({ state: "connected", message: "Conexão ativa" });
+                } else if (error.code) {
+                    setDbStatus({ state: "warning", message: `Conectado, mas a consulta falhou (${error.code})` });
+                } else {
+                    setDbStatus({ state: "disconnected", message: "Sem conexão" });
+                }
+            } catch {
+                setDbStatus({ state: "disconnected", message: "Sem conexão" });
+            }
         };
-        check();
+        void check();
     }, []);
 
     type NavItem = {
@@ -242,7 +255,13 @@ export default function Layout() {
                 {dbStatus && (
                     <div className="mt-3 flex items-center gap-2">
                         <div
-                            className={`w-2 h-2 rounded-full ${dbStatus.ok ? "bg-green-400" : "bg-red-400"}`}
+                            className={`w-2 h-2 rounded-full ${
+                                dbStatus.state === "connected"
+                                    ? "bg-green-400"
+                                    : dbStatus.state === "warning"
+                                      ? "bg-yellow-400"
+                                      : "bg-red-400"
+                            }`}
                             title={dbStatus.message}
                         />
                         <span className="text-xs text-slate-400">{dbStatus.message}</span>
