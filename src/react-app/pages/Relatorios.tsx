@@ -323,15 +323,15 @@ export default function Relatorios() {
 
         const mealStatuses = mealStatusesRes.data || [];
         const employeeStatuses = employeeStatusesRes.data || [];
+        const obraStatusId = mealStatuses.find(s => s.name.toUpperCase() === "OBRA")?.id;
+        if (!obraStatusId) throw new Error("Status de refeição 'OBRA' não encontrado.");
         const filterConditions: string[] = [];
 
         if (!filters.includes("todos")) {
             if (filters.includes("aguardando")) {
                 const statusId = employeeStatuses.find(s => s.name.toUpperCase() === "AGUARDANDO INTEGRAÇÃO")?.id;
                 if (!statusId) throw new Error("Status 'AGUARDANDO INTEGRAÇÃO' não encontrado.");
-                const obraStatusId = mealStatuses.find(s => s.name.toUpperCase() === "OBRA")?.id;
-                if (!obraStatusId) throw new Error("Status de refeição 'OBRA' não encontrado.");
-                filterConditions.push(`and(status_id.eq.${statusId},or(refeicao_status_id.is.null,refeicao_status_id.neq.${obraStatusId}))`);
+                filterConditions.push(`status_id.eq.${statusId}`);
             }
 
             if (filters.includes("trabalhando")) {
@@ -356,9 +356,11 @@ export default function Relatorios() {
             .eq("is_active", true)
             .not("accommodation_id", "is", null);
 
-        if (filterConditions.length > 0) {
-            employeeQuery = employeeQuery.or(filterConditions.join(","));
-        }
+        const notObraCondition = `or(refeicao_status_id.is.null,refeicao_status_id.neq.${obraStatusId})`;
+        const employeeConditions = filters.includes("todos")
+            ? `refeicao_status_id.is.null,refeicao_status_id.neq.${obraStatusId}`
+            : `and(or(${filterConditions.join(",")}),${notObraCondition})`;
+        employeeQuery = employeeQuery.or(employeeConditions);
 
         const [accRes, empRes, adsRes] = await Promise.all([
             supabase.from("alojamentos").select("*").eq("is_active", true),
