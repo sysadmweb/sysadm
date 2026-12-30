@@ -46,7 +46,7 @@ export default function Alojamentos() {
   const fetchStatuses = async () => {
     try {
       const { data, error } = await supabase
-        .from("status")
+        .from("meal_statuses")
         .select("id, name, is_active")
         .eq("is_active", true);
       if (!error && data) {

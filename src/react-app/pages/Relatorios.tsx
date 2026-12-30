@@ -28,9 +28,18 @@ type Adicional = {
     ativo: boolean;
 };
 
+type MarmitaReportFilter = "todos" | "aguardando" | "trabalhando" | "tela-refeicao";
+
+const MARMITA_REPORT_FILTER_LABELS: Record<MarmitaReportFilter, string> = {
+    todos: "TODOS",
+    aguardando: "AGUARDANDO INTEGRAÇÃO",
+    trabalhando: "TRABALHANDO DISPONIVEL",
+    "tela-refeicao": "TELA REFEIÇÃO (ALOJAMENTO)",
+};
+
 export default function Relatorios() {
     const { user: currentUser } = useAuth();
-    const { get } = usePermissions();
+    const { get, isLoading: permissionsLoading } = usePermissions();
     const [loadingReport, setLoadingReport] = useState<string | null>(null);
     const [selectedReport, setSelectedReport] = useState<string | null>(null);
     const [toast, setToast] = useState<{ text: string; kind: "success" | "error" } | null>(null);
@@ -45,6 +54,7 @@ export default function Relatorios() {
     const [dateValidationError, setDateValidationError] = useState(false);
     // Include all statuses for meal reports
     const [includeAllStatuses, setIncludeAllStatuses] = useState<boolean>(false);
+    const [marmitaReportFilters, setMarmitaReportFilters] = useState<MarmitaReportFilter[]>(["tela-refeicao"]);
     // Include additional items for snack report
     const [includeAdicionaisLanche, setIncludeAdicionaisLanche] = useState<boolean>(false);
     const [availableAdicionais, setAvailableAdicionais] = useState<Adicional[]>([]);
@@ -65,7 +75,28 @@ export default function Relatorios() {
     const [selectedFunctionsRelatorio, setSelectedFunctionsRelatorio] = useState<number[]>([]);
     const [functions, setFunctions] = useState<Function[]>([]);
 
+    const canViewMealScreen = get("meals").can_view;
+    const showMealScreenFilter = !permissionsLoading && canViewMealScreen;
+    const activeMarmitaReportFilters = canViewMealScreen
+        ? marmitaReportFilters
+        : marmitaReportFilters.filter(filter => filter !== "tela-refeicao");
+    const marmitaReportFilterOptions: { value: MarmitaReportFilter; label: string }[] = [
+        { value: "todos", label: "TODOS" },
+        { value: "aguardando", label: "AGUARDANDO INTEGRAÇÃO" },
+        { value: "trabalhando", label: "TRABALHANDO DISPONIVEL" },
+    ];
 
+    if (showMealScreenFilter) {
+        marmitaReportFilterOptions.push({ value: "tela-refeicao", label: "TELA REFEIÇÃO" });
+    }
+
+    useEffect(() => {
+        if (permissionsLoading || canViewMealScreen) return;
+        setMarmitaReportFilters(currentFilters => {
+            const visibleFilters = currentFilters.filter(filter => filter !== "tela-refeicao");
+            return visibleFilters.length > 0 ? visibleFilters : ["todos"];
+        });
+    }, [permissionsLoading, canViewMealScreen]);
 
     // ... (skipping unchanged code: PDF generators, etc) ...
 
@@ -74,6 +105,19 @@ export default function Relatorios() {
     const showToast = (text: string, kind: "success" | "error") => {
         setToast({ text, kind });
         setTimeout(() => setToast(null), 3000);
+    };
+
+    const toggleMarmitaReportFilter = (filter: MarmitaReportFilter) => {
+        setMarmitaReportFilters(currentFilters => {
+            if (filter === "todos") {
+                return currentFilters.includes("todos") ? [] : ["todos"];
+            }
+
+            const withoutTodos = currentFilters.filter(current => current !== "todos");
+            return withoutTodos.includes(filter)
+                ? withoutTodos.filter(current => current !== filter)
+                : [...withoutTodos, filter];
+        });
     };
 
     // Load config and suppliers once
@@ -264,36 +308,54 @@ export default function Relatorios() {
         return { employees, units, functions };
     };
 
-    const fetchMarmitasData = async (includeAllStatuses: boolean = false) => {
+    const fetchMarmitasData = async (filters: MarmitaReportFilter[]) => {
+        if (filters.length === 0) throw new Error("Selecione pelo menos um filtro de status.");
+
         const { isSuper, unitIds } = await fetchUserUnits();
 
-        const [alojRes, aguardandoRes, trabalhandoRes] = await Promise.all([
-            supabase.from("status").select("id").eq("name", "ALOJAMENTO").single(),
-            supabase.from("status").select("id").eq("name", "AGUARDANDO INTEGRAÇÃO").single(),
-            supabase.from("status").select("id").eq("name", "TRABALHANDO DISPONIVEL").single()
+        const [mealStatusesRes, employeeStatusesRes] = await Promise.all([
+            supabase.from("meal_statuses").select("id, name").eq("is_active", true),
+            supabase.from("status").select("id, name")
         ]);
 
-        if (alojRes.error) throw new Error("Status 'ALOJAMENTO' not found");
+        if (mealStatusesRes.error) throw mealStatusesRes.error;
+        if (employeeStatusesRes.error) throw employeeStatusesRes.error;
 
-        const alojId = alojRes.data.id;
-        const aguardandoId = aguardandoRes.data?.id;
-        const trabalhandoId = trabalhandoRes.data?.id;
+        const mealStatuses = mealStatusesRes.data || [];
+        const employeeStatuses = employeeStatusesRes.data || [];
+        const filterConditions: string[] = [];
 
-        let employeeQuery;
+        if (!filters.includes("todos")) {
+            if (filters.includes("aguardando")) {
+                const statusId = employeeStatuses.find(s => s.name.toUpperCase() === "AGUARDANDO INTEGRAÇÃO")?.id;
+                if (!statusId) throw new Error("Status 'AGUARDANDO INTEGRAÇÃO' não encontrado.");
+                filterConditions.push(`status_id.eq.${statusId}`);
+            }
 
-        if (includeAllStatuses) {
-            const statusIds = [aguardandoId, trabalhandoId].filter(Boolean);
-            employeeQuery = supabase.from("funcionarios")
-                .select("id, full_name, arrival_date, departure_date, integration_date, unit_id, accommodation_id, status_id, function_id, tamanho_marmita, is_active, created_at, updated_at")
-                .eq("is_active", true)
-                .not("accommodation_id", "is", null)
-                .or(`refeicao_status_id.eq.${alojId}${statusIds.length > 0 ? `,status_id.in.(${statusIds.join(',')})` : ''}`);
-        } else {
-            employeeQuery = supabase.from("funcionarios")
-                .select("id, full_name, arrival_date, departure_date, integration_date, unit_id, accommodation_id, status_id, function_id, tamanho_marmita, is_active, created_at, updated_at")
-                .eq("is_active", true)
-                .not("accommodation_id", "is", null)
-                .eq("refeicao_status_id", alojId);
+            if (filters.includes("trabalhando")) {
+                const statusId = employeeStatuses.find(s => s.name.toUpperCase() === "TRABALHANDO DISPONIVEL")?.id;
+                if (!statusId) throw new Error("Status 'TRABALHANDO DISPONIVEL' não encontrado.");
+                filterConditions.push(`status_id.eq.${statusId}`);
+            }
+
+            if (filters.includes("tela-refeicao")) {
+                const alojamentoStatusId = mealStatuses.find(s => s.name.toUpperCase() === "ALOJAMENTO")?.id;
+                if (!alojamentoStatusId) throw new Error("Status de refeição 'ALOJAMENTO' não encontrado.");
+                filterConditions.push(`refeicao_status_id.eq.${alojamentoStatusId}`);
+            }
+
+            if (filterConditions.length === 0) {
+                throw new Error("Nenhum filtro de status válido foi selecionado.");
+            }
+        }
+
+        let employeeQuery = supabase.from("funcionarios")
+            .select("id, full_name, arrival_date, departure_date, integration_date, unit_id, accommodation_id, status_id, function_id, tamanho_marmita, is_active, created_at, updated_at")
+            .eq("is_active", true)
+            .not("accommodation_id", "is", null);
+
+        if (filterConditions.length > 0) {
+            employeeQuery = employeeQuery.or(filterConditions.join(","));
         }
 
         const [accRes, empRes, adsRes] = await Promise.all([
@@ -354,7 +416,7 @@ export default function Relatorios() {
 
         // Fetch status IDs
         const [alojRes, aguardandoRes, trabalhandoRes] = await Promise.all([
-            supabase.from("status").select("id").eq("name", "ALOJAMENTO").single(),
+            supabase.from("meal_statuses").select("id").eq("name", "ALOJAMENTO").eq("is_active", true).single(),
             supabase.from("status").select("id").eq("name", "AGUARDANDO INTEGRAÇÃO").single(),
             supabase.from("status").select("id").eq("name", "TRABALHANDO DISPONIVEL").single()
         ]);
@@ -373,7 +435,7 @@ export default function Relatorios() {
                 .not("accommodation_id", "is", null)
                 .in("status_id", statusIds);
         } else {
-            if (!alojId) throw new Error("Status 'ALOJAMENTO' not found");
+            if (!alojId) throw new Error("Status de refeição 'ALOJAMENTO' não encontrado");
             employeeQuery = supabase.from("funcionarios")
                 .select("accommodation_id, status_id")
                 .eq("is_active", true)
@@ -427,13 +489,19 @@ export default function Relatorios() {
     const fetchLancheData = async (includeAllStatuses: boolean = false) => {
         const { isSuper, unitIds } = await fetchUserUnits();
 
-        // Fetch status IDs
-        const { data: allStatuses } = await supabase.from("status").select("id, name");
-        const sts = allStatuses || [];
-        const alojResId = sts.find(s => s.name.toUpperCase() === "ALOJAMENTO")?.id;
-        const obraResId = sts.find(s => s.name.toUpperCase() === "OBRA")?.id;
-        const aguardandoId = sts.find(s => s.name.toUpperCase() === "AGUARDANDO INTEGRAÇÃO")?.id;
-        const trabalhandoId = sts.find(s => s.name.toUpperCase() === "TRABALHANDO DISPONIVEL")?.id;
+        const [employeeStatusesRes, mealStatusesRes] = await Promise.all([
+            supabase.from("status").select("id, name"),
+            supabase.from("meal_statuses").select("id, name").eq("is_active", true)
+        ]);
+        if (employeeStatusesRes.error) throw employeeStatusesRes.error;
+        if (mealStatusesRes.error) throw mealStatusesRes.error;
+
+        const employeeStatuses = employeeStatusesRes.data || [];
+        const mealStatuses = mealStatusesRes.data || [];
+        const alojResId = mealStatuses.find(s => s.name.toUpperCase() === "ALOJAMENTO")?.id;
+        const obraResId = mealStatuses.find(s => s.name.toUpperCase() === "OBRA")?.id;
+        const aguardandoId = employeeStatuses.find(s => s.name.toUpperCase() === "AGUARDANDO INTEGRAÇÃO")?.id;
+        const trabalhandoId = employeeStatuses.find(s => s.name.toUpperCase() === "TRABALHANDO DISPONIVEL")?.id;
 
         let employeeQuery = supabase.from("funcionarios")
             .select("unit_id, accommodation_id, status_id, refeicao_status_id")
@@ -920,110 +988,6 @@ export default function Relatorios() {
         URL.revokeObjectURL(url);
     };
 
-    const generateMarmitasPDF = async (data: any) => {
-        const { accommodations, employeeCounts, sizeCounts } = data;
-        if (accommodations.length === 0) {
-            showToast("Nenhum alojamento encontrado.", "error");
-            return;
-        }
-
-        const doc = new jsPDF();
-        const logoDataUrl = await getSystemLogo();
-
-        if (logoDataUrl) doc.addImage(logoDataUrl, "PNG", 14, 10, 30, 30);
-        doc.setFontSize(18);
-        doc.text("Relatório de Marmitas", 50, 20);
-        doc.setFontSize(11);
-        const startX = 50;
-        let currentY = 30;
-        const dateLabel = reportDate ? new Date(reportDate + 'T00:00:00').toLocaleDateString('pt-BR') : new Date().toLocaleDateString('pt-BR');
-        doc.text(`Data de Emissão: ${dateLabel}`, startX, currentY);
-
-        const body = accommodations.map((acc: Accommodation) => {
-            const counts = sizeCounts[acc.id] || { P: 0, M: 0, G: 0 };
-            return [
-                acc.name || "-",
-                (employeeCounts[acc.id] || 0).toString(),
-                counts.P.toString(),
-                counts.M.toString(),
-                counts.G.toString(),
-            ];
-        });
-
-        const total = accommodations.reduce((sum: number, acc: Accommodation) => sum + (employeeCounts[acc.id] || 0), 0);
-        const totalP = accommodations.reduce((sum: number, acc: Accommodation) => sum + (sizeCounts[acc.id]?.P || 0), 0);
-        const totalM = accommodations.reduce((sum: number, acc: Accommodation) => sum + (sizeCounts[acc.id]?.M || 0), 0);
-        const totalG = accommodations.reduce((sum: number, acc: Accommodation) => sum + (sizeCounts[acc.id]?.G || 0), 0);
-
-        body.push(["TOTAL", total.toString(), totalP.toString(), totalM.toString(), totalG.toString()]);
-
-        autoTable(doc, {
-            head: [["ALOJAMENTO", "TOTAL", "P", "M", "G"]],
-            body,
-            startY: 45,
-            theme: 'grid',
-            styles: { fontSize: 10, halign: 'center', valign: 'middle', lineColor: [0, 0, 0], lineWidth: 0.3 },
-            headStyles: { fillColor: [41, 128, 185], textColor: 255, fontStyle: 'bold', halign: 'center', lineWidth: 0 },
-            columnStyles: {
-                0: { halign: 'left' },
-                1: { halign: 'center' },
-                2: { halign: 'center' },
-                3: { halign: 'center' },
-                4: { halign: 'center' },
-            },
-            didParseCell: (data: any) => {
-                if (data.row.index === body.length - 1) {
-                    data.cell.styles.fontStyle = 'bold';
-                    data.cell.styles.fillColor = [240, 240, 240];
-                }
-            },
-        });
-
-        currentY = (doc as any).lastAutoTable.finalY + 15;
-
-        // Tabela de Adicionais
-        if (data.adicionais && data.adicionais.length > 0) {
-            const adsBody = data.adicionais.map((ad: any) => [
-                ad.nome || "-",
-                ad.quantidade_marmita.toString()
-            ]);
-            const totalAds = data.adicionais.reduce((sum: number, ad: any) => sum + (ad.quantidade_marmita || 0), 0);
-            adsBody.push(["TOTAL ADICIONAIS", totalAds.toString()]);
-
-            autoTable(doc, {
-                head: [["ITEM", "QUANTIDADE MARMITA EQUIVALENTE"]],
-                body: adsBody,
-                startY: currentY,
-                theme: 'grid',
-                styles: { fontSize: 10, halign: 'center', valign: 'middle', lineColor: [0, 0, 0], lineWidth: 0.3 },
-                headStyles: { fillColor: [44, 62, 80], textColor: 255, fontStyle: 'bold', halign: 'center', lineWidth: 0 },
-                columnStyles: { 0: { halign: 'left' }, 1: { halign: 'center' } },
-                didParseCell: (data: any) => {
-                    if (data.row.index === adsBody.length - 1) {
-                        data.cell.styles.fillColor = [240, 240, 240];
-                    }
-                },
-            });
-            currentY = (doc as any).lastAutoTable.finalY + 20;
-        }
-
-        const totalMarmita = accommodations.reduce((sum: number, acc: any) => sum + (employeeCounts[acc.id] || 0), 0);
-        const totalAds = (data.adicionais || []).reduce((sum: number, ad: any) => sum + (ad.quantidade_marmita || 0), 0);
-        const grandTotal = totalMarmita + totalAds;
-
-        doc.setFontSize(24);
-        doc.setFont("helvetica", "bold");
-        doc.text(`TOTAL | ${grandTotal}`, 105, currentY, { align: "center" });
-
-        const pdfBlob = doc.output('blob');
-        const url = URL.createObjectURL(pdfBlob);
-        const link = document.createElement('a');
-        link.href = url;
-        link.download = 'relatorio_marmitas.pdf';
-        link.click();
-        URL.revokeObjectURL(url);
-    };
-
     const generateCafeDaManhaPDF = async (data: any) => {
         const { accommodations, employeeCounts } = data;
         if (accommodations.length === 0) {
@@ -1210,7 +1174,7 @@ export default function Relatorios() {
     const generateIntegrationPDF = async (data: any) => {
         const { employees, functions, statusMap, unitLabel } = data;
         if (employees.length === 0) {
-            showToast("Nenhum colaborador trabalhando disponível.", "error");
+            showToast("Nenhum colaborador encontrado para os status do relatório.", "error");
             return;
         }
 
@@ -1244,42 +1208,73 @@ export default function Relatorios() {
         currentY += lineHeight * unitLabelLines.length;
         doc.text(`Data de Emissão: ${date}`, startX, currentY);
 
-        const tableData = sortedEmployees.map((emp: Employee) => [
-            emp.arrival_date ? new Date(emp.arrival_date).toLocaleDateString("pt-BR", { timeZone: "UTC" }) : "-",
-            emp.integration_date ? new Date(emp.integration_date).toLocaleDateString("pt-BR", { timeZone: "UTC" }) : "-",
-            emp.full_name,
-            functions.find((f: Function) => f.id === emp.function_id)?.name || "-",
-            (emp.status_id && statusMap.get(emp.status_id) || "-"),
-        ]);
+        const sections = [
+            {
+                status: "AGUARDANDO INTEGRAÇÃO",
+                employees: sortedEmployees.filter((emp: Employee) => statusMap.get(emp.status_id) === "AGUARDANDO INTEGRAÇÃO"),
+            },
+            {
+                status: "TRABALHANDO DISPONIVEL",
+                employees: sortedEmployees.filter((emp: Employee) => statusMap.get(emp.status_id) === "TRABALHANDO DISPONIVEL"),
+            },
+        ];
 
-        autoTable(doc, {
-            startY: Math.max(55, currentY + lineHeight),
-            head: [["CHEGADA À OBRA", "DATA INTEGRAÇÃO", "COLABORADOR", "FUNÇÃO", "STATUS"]],
-            body: tableData,
-            styles: {
-                fontSize: 7,
-                halign: 'center',
-                valign: 'middle',
-                lineColor: [0, 0, 0],
-                lineWidth: 0.3,
-                cellPadding: 1.5,
-                overflow: 'ellipsize'
-            },
-            headStyles: {
-                fillColor: [41, 128, 185],
-                textColor: 255,
-                fontStyle: 'bold',
-                halign: 'center',
-                lineWidth: 0,
-                minCellHeight: 8
-            },
-            columnStyles: {
-                0: { cellWidth: 28, halign: 'center' },
-                1: { cellWidth: 28, halign: 'center' },
-                2: { cellWidth: 'auto', halign: 'left' },
-                3: { cellWidth: 30, halign: 'center' },
-                4: { cellWidth: 42, halign: 'center', overflow: 'linebreak' }
+        const tableHead = [["CHEGADA À OBRA", "DATA INTEGRAÇÃO", "COLABORADOR", "FUNÇÃO", "STATUS"]];
+        const pageHeight = doc.internal.pageSize.getHeight();
+        currentY = Math.max(55, currentY + lineHeight);
+
+        sections.forEach(section => {
+            if (currentY > pageHeight - 28) {
+                doc.addPage();
+                currentY = 20;
             }
+
+            doc.setFontSize(11);
+            doc.setFont("helvetica", "bold");
+            doc.text(`${section.status} (${section.employees.length})`, startX, currentY);
+            currentY += 4;
+
+            const tableData = section.employees.length > 0
+                ? section.employees.map((emp: Employee) => [
+                    emp.arrival_date ? new Date(emp.arrival_date).toLocaleDateString("pt-BR", { timeZone: "UTC" }) : "-",
+                    emp.integration_date ? new Date(emp.integration_date).toLocaleDateString("pt-BR", { timeZone: "UTC" }) : "-",
+                    emp.full_name,
+                    functions.find((f: Function) => f.id === emp.function_id)?.name || "-",
+                    (emp.status_id && statusMap.get(emp.status_id) || "-"),
+                ])
+                : [["-", "-", "Nenhum colaborador neste status", "-", section.status]];
+
+            autoTable(doc, {
+                startY: currentY,
+                head: tableHead,
+                body: tableData,
+                styles: {
+                    fontSize: 7,
+                    halign: 'center',
+                    valign: 'middle',
+                    lineColor: [0, 0, 0],
+                    lineWidth: 0.3,
+                    cellPadding: 1.5,
+                    overflow: 'ellipsize'
+                },
+                headStyles: {
+                    fillColor: [41, 128, 185],
+                    textColor: 255,
+                    fontStyle: 'bold',
+                    halign: 'center',
+                    lineWidth: 0,
+                    minCellHeight: 8
+                },
+                columnStyles: {
+                    0: { cellWidth: 28, halign: 'center' },
+                    1: { cellWidth: 28, halign: 'center' },
+                    2: { cellWidth: 'auto', halign: 'left' },
+                    3: { cellWidth: 30, halign: 'center' },
+                    4: { cellWidth: 42, halign: 'center', overflow: 'linebreak' }
+                }
+            });
+
+            currentY = (doc as any).lastAutoTable.finalY + 8;
         });
 
         const pdfBlob = doc.output('blob');
@@ -1475,9 +1470,6 @@ export default function Relatorios() {
             } else if (selectedReport === "employees") {
                 data = await fetchEmployeesData();
                 await generateEmployeesPDF(data, reportDate);
-            } else if (selectedReport === "marmitas") {
-                data = await fetchMarmitasData(includeAllStatuses);
-                await generateMarmitasPDF(data);
             } else if (selectedReport === "cafe-da-manha") {
                 data = await fetchCafeDaManhaData(includeAllStatuses);
                 await generateCafeDaManhaPDF(data);
@@ -1536,12 +1528,23 @@ export default function Relatorios() {
             setDateValidationError(true);
             return;
         }
+        if (selectedReport === "marmitas" && activeMarmitaReportFilters.length === 0) {
+            showToast("Selecione pelo menos um filtro de status.", "error");
+            return;
+        }
         setDateValidationError(false);
         setLoadingReport(selectedReport + "-" + mealType);
         try {
+            const reportUsesAllStatuses = selectedReport === "marmitas"
+                ? activeMarmitaReportFilters.includes("todos")
+                : includeAllStatuses;
+            const marmitaFilterLabel = selectedReport === "marmitas"
+                ? activeMarmitaReportFilters.map(filter => MARMITA_REPORT_FILTER_LABELS[filter]).join(" + ")
+                : "";
+
             // 1. Fetch Data
             let data;
-            if (selectedReport === "marmitas") data = await fetchMarmitasData(includeAllStatuses);
+            if (selectedReport === "marmitas") data = await fetchMarmitasData(activeMarmitaReportFilters);
             else if (selectedReport === "cafe-da-manha") data = await fetchCafeDaManhaData(includeAllStatuses);
             else if (selectedReport === "lanche") data = await fetchLancheData(includeAllStatuses);
 
@@ -1562,7 +1565,8 @@ export default function Relatorios() {
                 ...data,
                 mealType,
                 reportDate,
-                includeAllStatuses,
+                includeAllStatuses: reportUsesAllStatuses,
+                marmitaFilterLabel,
                 includeAdicionaisLanche,
                 adicionaisSelecao,
                 systemLogo
@@ -1587,7 +1591,9 @@ export default function Relatorios() {
                 else if (selectedReport === "cafe-da-manha") reportName = "cafe-da-manha";
                 else if (selectedReport === "lanche") reportName = "lanche";
 
-                const suffix = includeAllStatuses ? "_todos" : "";
+                const suffix = selectedReport === "marmitas"
+                    ? `_${activeMarmitaReportFilters.join("_")}`
+                    : includeAllStatuses ? "_todos" : "";
                 link.download = `relatorio_${reportName}_${mealType}${suffix}.jpg`;
                 link.href = canvas.toDataURL("image/jpeg", 1.0);
                 link.click();
@@ -1599,7 +1605,10 @@ export default function Relatorios() {
 
         } catch (error) {
             console.error("Error generating JPEG:", error);
-            showToast("Erro ao gerar imagem.", "error");
+            const message = error && typeof error === "object" && "message" in error
+                ? String(error.message)
+                : "Erro desconhecido";
+            showToast(`Erro ao gerar imagem: ${message}`, "error");
         } finally {
             setLoadingReport(null);
             setSelectedReport(null);
@@ -1858,22 +1867,24 @@ export default function Relatorios() {
                                     />
                                 </div>
 
-                                {/* Checkbox for TODOS option */}
                                 <div className="mb-6 p-4 bg-slate-800/50 border border-slate-700 rounded-lg">
-                                    <label className="flex items-center gap-3 cursor-pointer">
-                                        <input
-                                            type="checkbox"
-                                            checked={includeAllStatuses}
-                                            onChange={(e) => setIncludeAllStatuses(e.target.checked)}
-                                            className="w-5 h-5 accent-green-500 cursor-pointer"
-                                        />
-                                        <div className="flex-1">
-                                            <span className="text-slate-200 font-medium">Incluir TODOS os status</span>
-                                            <p className="text-xs text-slate-400 mt-1">
-                                                Marque para incluir funcionários com status "AGUARDANDO INTEGRAÇÃO" e "TRABALHANDO DISPONIVEL"
-                                            </p>
-                                        </div>
-                                    </label>
+                                    <p className="text-slate-300 text-sm font-medium mb-3">Filtrar colaboradores por status:</p>
+                                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                                        {marmitaReportFilterOptions.map(option => (
+                                            <label key={option.value} className="flex items-center gap-3 cursor-pointer">
+                                                <input
+                                                    type="checkbox"
+                                                    checked={activeMarmitaReportFilters.includes(option.value)}
+                                                    onChange={() => toggleMarmitaReportFilter(option.value)}
+                                                    className="w-4 h-4 accent-green-500 cursor-pointer"
+                                                />
+                                                <span className="text-slate-200 text-sm">{option.label}</span>
+                                            </label>
+                                        ))}
+                                    </div>
+                                    <p className="text-xs text-slate-400 mt-3">
+                                        Selecione uma ou mais opções. “TODOS” inclui todos os status; “TELA REFEIÇÃO” considera colaboradores marcados como ALOJAMENTO.
+                                    </p>
                                 </div>
 
                                 {/* Supplier filter for Marmitas */}
@@ -1904,7 +1915,7 @@ export default function Relatorios() {
                                 <div className="grid grid-cols-2 gap-4">
                                     <button
                                         onClick={() => handleMealJPEG("almoco")}
-                                        disabled={loadingReport !== null}
+                                        disabled={loadingReport !== null || permissionsLoading}
                                         className="flex flex-col items-center justify-center gap-3 p-4 bg-slate-800 hover:bg-slate-700 border border-slate-700 rounded-xl transition-all"
                                     >
                                         {loadingReport === "marmitas-almoco" ? (
@@ -1917,7 +1928,7 @@ export default function Relatorios() {
 
                                     <button
                                         onClick={() => handleMealJPEG("janta")}
-                                        disabled={loadingReport !== null}
+                                        disabled={loadingReport !== null || permissionsLoading}
                                         className="flex flex-col items-center justify-center gap-3 p-4 bg-slate-800 hover:bg-slate-700 border border-slate-700 rounded-xl transition-all"
                                     >
                                         {loadingReport === "marmitas-janta" ? (
@@ -1928,18 +1939,6 @@ export default function Relatorios() {
                                         <span className="text-slate-200 font-medium">Janta</span>
                                     </button>
                                 </div>
-                                <button
-                                    onClick={handleDownloadPDF}
-                                    disabled={loadingReport !== null}
-                                    className="w-full mt-4 flex items-center justify-center gap-3 p-4 bg-slate-800 hover:bg-slate-700 border border-slate-700 rounded-xl transition-all"
-                                >
-                                    {loadingReport === "marmitas" ? (
-                                        <Loader2 className="w-8 h-8 text-orange-400 animate-spin" />
-                                    ) : (
-                                        <FileDown className="w-8 h-8 text-orange-400" />
-                                    )}
-                                    <span className="text-slate-200 font-medium">Download PDF (Geral)</span>
-                                </button>
                             </>
                         ) : null}
 
@@ -2547,7 +2546,7 @@ export default function Relatorios() {
                                     <div>
                                         <h1 className="text-6xl font-bold text-gray-900">
                                             {(previewData.mealType === "almoco" ? "Relatório de Almoço" : "Relatório de Janta")}
-                                            {previewData.includeAllStatuses && " - TODOS"}
+                                            {previewData.marmitaFilterLabel && ` - ${previewData.marmitaFilterLabel}`}
                                         </h1>
                                         <p className="text-4xl font-bold text-gray-800 mt-4">Emitido em: {previewData.reportDate ? new Date(previewData.reportDate + 'T00:00:00').toLocaleDateString('pt-BR') : new Date().toLocaleDateString('pt-BR')}</p>
                                     </div>

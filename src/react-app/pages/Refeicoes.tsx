@@ -143,8 +143,9 @@ export default function Refeicoes() {
           unitIds = Array.isArray(links) ? (links as { unit_id: number }[]).map((l) => l.unit_id) : [];
         }
 
-        const [statusesRes, employeesRes, configRes] = await Promise.all([
+        const [employeeStatusesRes, mealStatusesRes, employeesRes, configRes] = await Promise.all([
           supabase.from("status").select("id, name, is_active"),
+          supabase.from("meal_statuses").select("id, name, is_active").eq("is_active", true),
           supabase
             .from("funcionarios")
             .select("id, full_name, unit_id, status_id, refeicao_status_id, arrival_date, is_active, funcoes(name, type)")
@@ -153,7 +154,8 @@ export default function Refeicoes() {
           supabase.from("config").select("*"),
         ]);
 
-        if (statusesRes.error) throw statusesRes.error;
+        if (employeeStatusesRes.error) throw employeeStatusesRes.error;
+        if (mealStatusesRes.error) throw mealStatusesRes.error;
         if (employeesRes.error) throw employeesRes.error;
         if (configRes.error) throw configRes.error;
 
@@ -162,8 +164,9 @@ export default function Refeicoes() {
         const stock = Number(configData.find((c) => c.key === "meal_stock")?.value || 0);
         setMealConfig({ targetDays, stock });
 
-        const sts = (statusesRes.data || []) as Status[];
-        const inactiveId = sts.find((s) => s.name.toUpperCase() === "INATIVO")?.id;
+        const employeeStatuses = (employeeStatusesRes.data || []) as Status[];
+        const mealStatuses = (mealStatusesRes.data || []) as Status[];
+        const inactiveId = employeeStatuses.find((s) => s.name.toUpperCase() === "INATIVO")?.id;
 
         let filteredEmps = (employeesRes.data || []) as any[];
 
@@ -187,7 +190,7 @@ export default function Refeicoes() {
           function_name: e.funcoes?.name || null,
         }));
 
-        setStatuses(sts);
+        setStatuses(mealStatuses);
         setEmployees(formattedEmps as any[]);
 
         // Initialize function filter with all unique functions
@@ -195,7 +198,7 @@ export default function Refeicoes() {
         setSelectedFunctions(uniqueFuncs);
 
         // Initialize meal status filter with all available statuses
-        setSelectedMealStatuses(sts.map(s => s.id));
+        setSelectedMealStatuses(mealStatuses.map(s => s.id));
       } catch (error) {
         console.error("Meals page load error:", error);
         showToast("Falha ao carregar dados", "error");
@@ -315,7 +318,10 @@ export default function Refeicoes() {
       clearAll();
     } catch (error) {
       console.error("Meal status update error:", error);
-      showToast("Falha ao atualizar", "error");
+      const message = error && typeof error === "object" && "message" in error
+        ? String(error.message)
+        : "Erro desconhecido";
+      showToast(`Falha ao atualizar: ${message}`, "error");
     } finally {
       setUpdating(false);
     }

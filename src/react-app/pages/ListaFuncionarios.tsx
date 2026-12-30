@@ -49,6 +49,16 @@ interface Accommodation {
     bed_count: number | null;
 }
 
+const normalizeIntegrationDate = (date: string | null | undefined): string =>
+    date && date.slice(0, 10) !== "0001-01-01" ? date.slice(0, 10) : "";
+
+const formatIntegrationDate = (date: string | null): string => {
+    const normalizedDate = normalizeIntegrationDate(date);
+    return normalizedDate
+        ? new Date(normalizedDate).toLocaleDateString("pt-BR", { timeZone: "UTC" })
+        : "-";
+};
+
 export default function ListaFuncionarios() {
     const { user: currentUser, isLoading: authLoading } = useAuth();
     const [employees, setEmployees] = useState<Employee[]>([]);
@@ -262,7 +272,7 @@ export default function ListaFuncionarios() {
                 .update({
                     full_name: formData.full_name.toUpperCase(),
                     status_id: formData.status_id,
-                    integration_date: formData.integration_date || null,
+                    integration_date: normalizeIntegrationDate(formData.integration_date) || null,
                     arrival_date: formData.arrival_date || null,
                     accommodation_id: formData.accommodation_id,
                     function_id: formData.function_id,
@@ -289,7 +299,7 @@ export default function ListaFuncionarios() {
         setFormData({
             full_name: employee.full_name,
             status_id: employee.status_id,
-            integration_date: employee.integration_date || "",
+            integration_date: normalizeIntegrationDate(employee.integration_date),
             arrival_date: employee.arrival_date || "",
             accommodation_id: employee.accommodation_id,
             function_id: employee.function_id,
@@ -320,8 +330,8 @@ export default function ListaFuncionarios() {
                 va = getStatusName(a.status_id);
                 vb = getStatusName(b.status_id);
             } else if (sortKey === "integration_date") {
-                va = a.integration_date || "";
-                vb = b.integration_date || "";
+                va = normalizeIntegrationDate(a.integration_date);
+                vb = normalizeIntegrationDate(b.integration_date);
             }
 
             if (va < vb) return sortAsc ? -1 : 1;
@@ -431,7 +441,7 @@ export default function ListaFuncionarios() {
                                         </td>
                                         <td className={`px-2 py-3 text-center align-middle font-mono text-[11px] break-words ${rowTextClass}`}>
                                             <strong>
-                                            {employee.integration_date ? new Date(employee.integration_date).toLocaleDateString('pt-BR', { timeZone: 'UTC' }) : "-"}
+                                            {formatIntegrationDate(employee.integration_date)}
                                             </strong>
                                         </td>
                                         <td className="px-2 py-3 align-middle">
@@ -495,7 +505,7 @@ export default function ListaFuncionarios() {
                                 </div>
                                 <div className="mt-1 space-y-1 pl-6 text-xs">
                                     <div><span className={`${labelTextClass} uppercase`}>DATA CHEGADA: </span><strong className={valueTextClass}>{employee.arrival_date ? new Date(employee.arrival_date).toLocaleDateString('pt-BR', { timeZone: 'UTC' }) : "-"}</strong></div>
-                                    <div><span className={`${labelTextClass} uppercase`}>INTEGRAÇÃO: </span><strong className={valueTextClass}>{employee.integration_date ? new Date(employee.integration_date).toLocaleDateString('pt-BR', { timeZone: 'UTC' }) : "-"}</strong></div>
+                                    <div><span className={`${labelTextClass} uppercase`}>INTEGRAÇÃO: </span><strong className={valueTextClass}>{formatIntegrationDate(employee.integration_date)}</strong></div>
                                 </div>
                             </div>
                             <div className="grid grid-cols-2 gap-x-3 gap-y-1 text-xs md:grid-cols-1">
@@ -522,12 +532,12 @@ export default function ListaFuncionarios() {
             </div>
 
             {showModal && editingEmployee && (
-                <div className="fixed inset-0 bg-black/50 backdrop-blur-sm flex items-center justify-center p-4 z-50">
-                    <div className="bg-slate-900 rounded-xl border border-slate-700 p-6 w-full max-w-md shadow-2xl overflow-y-auto max-h-[90vh]">
-                        <h2 className="text-xl font-bold text-slate-100 mb-4">Editar Funcionário</h2>
-                        <form onSubmit={handleSubmit} className="space-y-4">
-                            <div>
-                                <label className="block text-sm font-medium text-slate-300 mb-2">Nome Completo</label>
+                <div className="fixed inset-0 bg-black/50 backdrop-blur-sm flex items-center justify-center p-2 sm:p-4 z-50">
+                    <div className="bg-slate-900 rounded-xl border border-slate-700 p-4 sm:p-5 w-full max-w-2xl shadow-2xl overflow-y-auto max-h-[calc(100vh-2rem)]">
+                        <h2 className="text-xl font-bold text-slate-100 mb-3">Editar Funcionário</h2>
+                        <form onSubmit={handleSubmit} className="grid grid-cols-1 md:grid-cols-2 gap-x-4 gap-y-3">
+                            <div className="md:col-span-2">
+                                <label className="block text-sm font-medium text-slate-300 mb-1">Nome Completo</label>
                                 <input
                                     type="text"
                                     value={formData.full_name}
@@ -537,7 +547,7 @@ export default function ListaFuncionarios() {
                                 />
                             </div>
                             <div>
-                                <label className="block text-sm font-medium text-slate-300 mb-2">Alojamento</label>
+                                <label className="block text-sm font-medium text-slate-300 mb-1">Alojamento</label>
                                 <select
                                     value={formData.accommodation_id ?? ""}
                                     onChange={(e) => setFormData({ ...formData, accommodation_id: e.target.value ? Number(e.target.value) : null })}
@@ -564,7 +574,7 @@ export default function ListaFuncionarios() {
                                 </select>
                             </div>
                             <div>
-                                <label className="block text-sm font-medium text-slate-300 mb-2">Função</label>
+                                <label className="block text-sm font-medium text-slate-300 mb-1">Função</label>
                                 <select
                                     value={formData.function_id ?? ""}
                                     onChange={(e) => setFormData({ ...formData, function_id: e.target.value ? Number(e.target.value) : null })}
@@ -577,7 +587,7 @@ export default function ListaFuncionarios() {
                                 </select>
                             </div>
                             <div>
-                                <label className="block text-sm font-medium text-slate-300 mb-2">Status</label>
+                                <label className="block text-sm font-medium text-slate-300 mb-1">Status</label>
                                 <select
                                     value={formData.status_id || ""}
                                     onChange={(e) => setFormData({ ...formData, status_id: e.target.value ? Number(e.target.value) : 0 })}
@@ -591,7 +601,16 @@ export default function ListaFuncionarios() {
                                 </select>
                             </div>
                             <div>
-                                <label className="block text-sm font-medium text-slate-300 mb-2">Data Integração</label>
+                                <div className="mb-1 flex items-center justify-between">
+                                    <label className="block text-sm font-medium text-slate-300">Data Integração</label>
+                                    <button
+                                        type="button"
+                                        onClick={() => setFormData({ ...formData, integration_date: "" })}
+                                        className="text-xs text-blue-400 hover:text-blue-300 underline"
+                                    >
+                                        Limpar data
+                                    </button>
+                                </div>
                                 <input
                                     type="date"
                                     value={formData.integration_date}
@@ -600,7 +619,7 @@ export default function ListaFuncionarios() {
                                 />
                             </div>
                             <div>
-                                <label className="block text-sm font-medium text-slate-300 mb-2">Data de Chegada à Obra</label>
+                                <label className="block text-sm font-medium text-slate-300 mb-1">Data de Chegada à Obra</label>
                                 <input
                                     type="date"
                                     value={formData.arrival_date}
@@ -608,7 +627,7 @@ export default function ListaFuncionarios() {
                                     className="w-full px-4 py-2 bg-slate-800 border border-slate-700 rounded-lg text-slate-200 focus:outline-none focus:ring-2 focus:ring-blue-500/50"
                                 />
                             </div>
-                            <div className="flex gap-3 pt-4">
+                            <div className="md:col-span-2 flex gap-3 pt-1">
                                 <button
                                     type="button"
                                     onClick={() => {
