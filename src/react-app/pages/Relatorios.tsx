@@ -329,7 +329,9 @@ export default function Relatorios() {
             if (filters.includes("aguardando")) {
                 const statusId = employeeStatuses.find(s => s.name.toUpperCase() === "AGUARDANDO INTEGRAÇÃO")?.id;
                 if (!statusId) throw new Error("Status 'AGUARDANDO INTEGRAÇÃO' não encontrado.");
-                filterConditions.push(`status_id.eq.${statusId}`);
+                const obraStatusId = mealStatuses.find(s => s.name.toUpperCase() === "OBRA")?.id;
+                if (!obraStatusId) throw new Error("Status de refeição 'OBRA' não encontrado.");
+                filterConditions.push(`and(status_id.eq.${statusId},or(refeicao_status_id.is.null,refeicao_status_id.neq.${obraStatusId}))`);
             }
 
             if (filters.includes("trabalhando")) {

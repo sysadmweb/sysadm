@@ -4,9 +4,12 @@ import { Plus, Edit, Trash2, Loader2, Home, Truck, X, Check } from "lucide-react
 import { supabase } from "@/react-app/supabase";
 import { useAuth } from "@/react-app/contexts/AuthContext";
 import { getUserUnitScope } from "@/react-app/unitScope";
+import { usePermissions } from "@/react-app/hooks/usePermissions";
 
 export default function Alojamentos() {
   const { user: currentUser } = useAuth();
+  const { get, isLoading: permissionsLoading } = usePermissions();
+  const canViewMealScreen = !permissionsLoading && get("meals").can_view;
   const [controlSuppliers, setControlSuppliers] = useState(false);
   const [accommodations, setAccommodations] = useState<(Accommodation & { linked_suppliers?: Fornecedor[] })[]>([]);
   const [units, setUnits] = useState<Unit[]>([]);
@@ -273,11 +276,17 @@ export default function Alojamentos() {
   };
 
   const handleEmployeeToggleStatus = async (empId: number, currentStatusId: number | null | undefined) => {
+    if (permissionsLoading) return;
+
     const obraStatusId = statuses.find((s) => s.name.toUpperCase() === "OBRA")?.id;
     const alojStatusId = statuses.find((s) => s.name.toUpperCase() === "ALOJAMENTO")?.id;
 
     let nextStatusId: number | null = null;
-    if (currentStatusId === alojStatusId) {
+    if (!canViewMealScreen) {
+      nextStatusId = currentStatusId === alojStatusId
+        ? obraStatusId || null
+        : alojStatusId || null;
+    } else if (currentStatusId === alojStatusId) {
       nextStatusId = obraStatusId || null;
     } else if (currentStatusId === obraStatusId) {
       nextStatusId = null;
