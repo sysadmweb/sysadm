@@ -657,19 +657,16 @@ export default function Relatorios() {
     const fetchIntegrationData = async (arrivalDate: string = "") => {
         const { isSuper, unitIds } = await fetchUserUnits();
 
-        const [aguardandoRes, trabalhandoRes] = await Promise.all([
-            supabase.from("status").select("id").eq("name", "AGUARDANDO INTEGRAÇÃO").single(),
-            supabase.from("status").select("id").eq("name", "TRABALHANDO DISPONIVEL").single()
-        ]);
-
-        const aguardandoId = aguardandoRes.data?.id;
-        const trabalhandoId = trabalhandoRes.data?.id;
-        const statusIds = [aguardandoId, trabalhandoId].filter(Boolean);
+        const trabalhandoRes = await supabase.from("status")
+            .select("id")
+            .eq("name", "TRABALHANDO DISPONIVEL")
+            .single();
+        if (trabalhandoRes.error) throw trabalhandoRes.error;
 
         let query = supabase.from("funcionarios")
             .select("id, full_name, arrival_date, integration_date, unit_id, status_id, function_id, tamanho_marmita")
             .eq("is_active", true)
-            .in("status_id", statusIds);
+            .eq("status_id", trabalhandoRes.data.id);
 
         if (arrivalDate) {
             query = query.eq("arrival_date", arrivalDate);
@@ -1212,18 +1209,12 @@ export default function Relatorios() {
         currentY += lineHeight * unitLabelLines.length;
         doc.text(`Data de Emissão: ${date}`, startX, currentY);
 
-        const sections = [
-            {
-                status: "AGUARDANDO INTEGRAÇÃO",
-                employees: sortedEmployees.filter((emp: Employee) => statusMap.get(emp.status_id) === "AGUARDANDO INTEGRAÇÃO"),
-            },
-            {
-                status: "TRABALHANDO DISPONIVEL",
-                employees: sortedEmployees.filter((emp: Employee) => statusMap.get(emp.status_id) === "TRABALHANDO DISPONIVEL"),
-            },
-        ];
+        const sections = [{
+            status: "TRABALHANDO DISPONIVEL",
+            employees: sortedEmployees,
+        }];
 
-        const tableHead = [["CHEGADA À OBRA", "DATA INTEGRAÇÃO", "COLABORADOR", "FUNÇÃO", "STATUS"]];
+        const tableHead = [["DATA INTEGRAÇÃO", "COLABORADOR", "FUNÇÃO", "STATUS"]];
         const pageHeight = doc.internal.pageSize.getHeight();
         currentY = Math.max(55, currentY + lineHeight);
 
@@ -1240,13 +1231,12 @@ export default function Relatorios() {
 
             const tableData = section.employees.length > 0
                 ? section.employees.map((emp: Employee) => [
-                    emp.arrival_date ? new Date(emp.arrival_date).toLocaleDateString("pt-BR", { timeZone: "UTC" }) : "-",
                     emp.integration_date ? new Date(emp.integration_date).toLocaleDateString("pt-BR", { timeZone: "UTC" }) : "-",
                     emp.full_name,
                     functions.find((f: Function) => f.id === emp.function_id)?.name || "-",
                     (emp.status_id && statusMap.get(emp.status_id) || "-"),
                 ])
-                : [["-", "-", "Nenhum colaborador neste status", "-", section.status]];
+                : [["-", "Nenhum colaborador neste status", "-", section.status]];
 
             autoTable(doc, {
                 startY: currentY,
@@ -1271,10 +1261,9 @@ export default function Relatorios() {
                 },
                 columnStyles: {
                     0: { cellWidth: 28, halign: 'center' },
-                    1: { cellWidth: 28, halign: 'center' },
-                    2: { cellWidth: 'auto', halign: 'left' },
-                    3: { cellWidth: 30, halign: 'center' },
-                    4: { cellWidth: 42, halign: 'center', overflow: 'linebreak' }
+                    1: { cellWidth: 'auto', halign: 'left' },
+                    2: { cellWidth: 30, halign: 'center' },
+                    3: { cellWidth: 42, halign: 'center', overflow: 'linebreak' }
                 }
             });
 
@@ -2844,7 +2833,6 @@ export default function Relatorios() {
                             <table className="w-full text-sm border-collapse">
                                 <thead>
                                     <tr className="bg-blue-600 text-white">
-                                        <th className="p-2 whitespace-nowrap">Chegada à Obra</th>
                                         <th className="p-2 whitespace-nowrap">Data Integração</th>
                                         <th className="p-2 text-left whitespace-nowrap">Colaborador</th>
                                         <th className="p-2 whitespace-nowrap">Função</th>
@@ -2854,7 +2842,6 @@ export default function Relatorios() {
                                 <tbody>
                                     {previewData.employees.map((emp: any) => (
                                         <tr key={emp.id} className="text-center">
-                                            <td className="p-2 border border-black whitespace-nowrap">{emp.arrival_date ? new Date(emp.arrival_date).toLocaleDateString('pt-BR', { timeZone: 'UTC' }) : "-"}</td>
                                             <td className="p-2 border border-black whitespace-nowrap">{emp.integration_date ? new Date(emp.integration_date).toLocaleDateString('pt-BR', { timeZone: 'UTC' }) : "-"}</td>
                                             <td className="p-2 border border-black text-left whitespace-nowrap">{emp.full_name}</td>
                                             <td className="p-2 border border-black whitespace-nowrap">{previewData.functions.find((f: any) => f.id === emp.function_id)?.name || "-"}</td>

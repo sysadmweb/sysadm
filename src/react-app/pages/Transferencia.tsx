@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useState } from "react";
 import { supabase } from "@/react-app/supabase";
 import { useAuth } from "@/react-app/contexts/AuthContext";
+import { getUserUnitScope } from "@/react-app/unitScope";
 import { Employee, Unit, Function } from "@/shared/types";
 import { Users, CalendarClock, Loader2, Search, CheckSquare, X } from "lucide-react";
 import AlertModal from "../components/AlertModal";
@@ -36,15 +37,7 @@ export default function Transferencia() {
     const fetchData = async () => {
       setIsLoading(true);
       try {
-        const isSuper = currentUser?.is_super_user;
-        let unitIds: number[] = [];
-        if (!isSuper && currentUser?.id) {
-          const { data: links } = await supabase
-            .from("usuarios_unidades")
-            .select("unit_id")
-            .eq("user_id", currentUser.id);
-          unitIds = Array.isArray(links) ? (links as { unit_id: number }[]).map((l) => l.unit_id) : [];
-        }
+        const unitIds = await getUserUnitScope(currentUser);
 
         const [unitsRes, employeesRes, functionsRes] = await Promise.all([
           supabase.from("unidades").select("id, name").eq("is_active", true),
@@ -64,17 +57,12 @@ export default function Transferencia() {
         let employeesData = (employeesRes.data || []) as Employee[];
         let functionsData = (functionsRes.data || []) as Function[];
 
-        if (!isSuper && unitIds.length > 0) {
+        if (unitIds !== null) {
           employeesData = employeesData.filter(e => unitIds.includes(e.unit_id));
-          // Unidades: sempre listar todas as ativas para destino
-        } else if (!isSuper && unitIds.length === 0) {
-          employeesData = [];
-          // Unidades: sempre listar todas as ativas para destino
         }
 
-        const activeEmployees = employeesData.filter(e => e.arrival_date);
         setUnits(unitsData);
-        setEmployees(activeEmployees);
+        setEmployees(employeesData);
         setFunctions(functionsData);
       } catch (error) {
         console.error("Error loading transfer data:", error);
